@@ -102,11 +102,9 @@
     .felt-watermark-sub { font-family: 'Playfair Display', Georgia, serif; font-size: clamp(12px, 1.8vw, 22px); font-weight: 700; letter-spacing: 0.08em; color: #06183d; text-shadow: 0 1px 0 rgba(120, 175, 255, 0.28); margin-bottom: -6px; }
     .felt-watermark-main { font-family: 'Playfair Display', Georgia, serif; font-size: clamp(36px, 7.2vw, 94px); font-weight: 900; letter-spacing: -0.02em; color: #06183d; text-shadow: 0 2px 0 rgba(120, 175, 255, 0.24); line-height: 1; }
 
-    /* Fullscreen Table Mode: 위아래 바 숨김/최소화로 게임판 최대 확장 */
     body.fullscreen-table-mode #topUtilityBar { display: none !important; }
-    body.fullscreen-table-mode #btnExitFullscreenFloating { display: flex; align-items: center; gap: 4px; }
     body.fullscreen-table-mode #tableRoot { padding: 2px 3px 3px 3px !important; gap: 2px 4px !important; }
-    body.fullscreen-table-mode.layout-compact-portrait #playersBar { padding: 1px 68px 1px 2px; }
+    body.fullscreen-table-mode.layout-compact-portrait #playersBar { padding: 1px 64px 1px 2px; }
     body.fullscreen-table-mode #playersBar .avatar-ring { transform: scale(0.92); }
 
     #tableRoot {
@@ -116,29 +114,45 @@
     }
     #playersBar { grid-area: players; display: flex; flex-direction: column; justify-content: space-between; padding: 4px 0; width: 96px; }
     #boardViewport { grid-area: board; min-width: 0; min-height: 0; position: relative; display: flex; align-items: center; justify-content: center; overflow: hidden; }
-    #rackWrap { grid-area: rack; min-width: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; }
-    #rightControlsAside { grid-area: controls; display: flex; flex-direction: column; align-items: center; justify-content: flex-end; gap: 10px; padding-bottom: 4px; width: 82px; }
+    #rackWrap { grid-area: rack; min-width: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; }
+    #rightControlsAside { grid-area: controls; display: flex; flex-direction: column; align-items: center; justify-content: flex-end; gap: 8px; padding-bottom: 2px; width: 82px; }
+
+    /* ID 셀렉터가 Tailwind .hidden을 덮어쓰지 않도록 강제 숨김 */
+    #rightControlsAside.hidden,
+    #tableRoot.spectator-active #rightControlsAside,
+    #playersBar.hidden,
+    #rackWrap.hidden,
+    #boardViewport.hidden {
+      display: none !important;
+    }
+
     #tableRoot.spectator-active { grid-template-areas: "players board board" "players rack rack"; }
 
     body.layout-compact-portrait #tableRoot {
       grid-template-columns: minmax(0, 1fr) auto; grid-template-rows: auto minmax(0, 1fr) auto;
       grid-template-areas: "players players" "board board" "rack controls";
-      gap: 3px 5px; padding: 0 5px 5px 5px;
+      gap: 3px 5px; padding: 0 5px 4px 5px;
     }
-    body.layout-compact-portrait #tableRoot.spectator-active { grid-template-areas: "players players" "board board" "rack rack"; }
+    body.layout-compact-portrait #tableRoot.spectator-active {
+      grid-template-columns: minmax(0, 1fr);
+      grid-template-areas: "players" "board" "rack";
+    }
     body.layout-compact-portrait #playersBar { flex-direction: row; align-items: center; justify-content: space-around; width: 100%; padding: 2px 2px; gap: 4px; }
-    body.layout-compact-portrait #rightControlsAside { width: 54px; gap: 5px; padding-bottom: 0; justify-content: flex-end; }
-    body.layout-compact-portrait #rightControlsAside .rk-sort-btn { padding-top: 7px; padding-bottom: 7px; font-size: 14px; line-height: 1.1; }
-    body.layout-compact-portrait #btnEndTurn { min-height: 76px; padding-top: 6px; padding-bottom: 6px; gap: 2px; border-radius: 18px; }
-    body.layout-compact-portrait #btnEndTurnSymbol { font-size: 26px; margin-top: 0; }
-    body.layout-compact-portrait #btnEndTurnLabel, body.layout-compact-portrait #btnEndTurn .pool-badge-row { font-size: 11px; }
+    body.layout-compact-portrait #rightControlsAside { width: 54px; gap: 4px; padding-bottom: 0; justify-content: flex-end; align-self: stretch; }
+    body.layout-compact-portrait #rightControlsAside .rk-pill-capsule { border-radius: 14px; }
+    body.layout-compact-portrait #rightControlsAside .rk-sort-btn { padding-top: 4px; padding-bottom: 4px; font-size: 13px; line-height: 1.05; }
+    body.layout-compact-portrait #btnEndTurn { min-height: 48px; padding-top: 3px; padding-bottom: 3px; gap: 1px; border-radius: 14px; }
+    body.layout-compact-portrait #btnEndTurnSymbol { font-size: 19px; margin-top: 0; line-height: 1; }
+    body.layout-compact-portrait #btnEndTurnLabel, body.layout-compact-portrait #btnEndTurn .pool-badge-row { font-size: 10px; line-height: 1.05; }
 
     body.layout-compact-landscape #tableRoot { gap: 3px 5px; padding: 0 5px 4px 5px; }
+    body.layout-compact-landscape #tableRoot.spectator-active { grid-template-columns: auto minmax(0, 1fr); grid-template-areas: "players board" "players rack"; }
     body.layout-compact-landscape #playersBar { width: 68px; padding: 1px 0; }
-    body.layout-compact-landscape #rightControlsAside { width: 58px; gap: 6px; }
-    body.layout-compact-landscape #rightControlsAside .rk-sort-btn { padding-top: 8px; padding-bottom: 8px; font-size: 14px; }
-    body.layout-compact-landscape #btnEndTurn { min-height: 88px; padding-top: 8px; padding-bottom: 8px; gap: 3px; border-radius: 20px; }
-    body.layout-compact-landscape #btnEndTurnSymbol { font-size: 28px; margin-top: 0; }
+    body.layout-compact-landscape #rightControlsAside { width: 56px; gap: 4px; padding-bottom: 0; }
+    body.layout-compact-landscape #rightControlsAside .rk-sort-btn { padding-top: 5px; padding-bottom: 5px; font-size: 13px; line-height: 1.05; }
+    body.layout-compact-landscape #btnEndTurn { min-height: 56px; padding-top: 4px; padding-bottom: 4px; gap: 1px; border-radius: 16px; }
+    body.layout-compact-landscape #btnEndTurnSymbol { font-size: 22px; margin-top: 0; line-height: 1; }
+    body.layout-compact-landscape #btnEndTurnLabel, body.layout-compact-landscape #btnEndTurn .pool-badge-row { font-size: 10px; line-height: 1.05; }
 
     #boardViewport, #boardGrid, #woodRack { touch-action: none; }
 
@@ -237,9 +251,8 @@
   </div>
 
   <!-- FLOATING EXIT FULLSCREEN BUTTON -->
-  <button id="btnExitFullscreenFloating" type="button" class="hidden fixed top-1 right-1 z-40 px-2 py-1 rounded-full bg-slate-950/75 border border-amber-300/60 text-amber-200 text-[10px] sm:text-xs font-black shadow-lg backdrop-blur-sm hover:brightness-110 active:scale-95 transition">
-    <span>🗗</span>
-    <span>창모드</span>
+  <button id="btnExitFullscreenFloating" type="button" class="hidden fixed top-1 right-1 z-40 px-2 py-1 rounded-full bg-slate-950/80 border border-amber-300/65 text-amber-200 text-[10px] sm:text-xs font-black shadow-lg backdrop-blur-sm hover:brightness-110 active:scale-95 transition items-center gap-1">
+    <span>🗗</span><span>창모드</span>
   </button>
 
   <div class="felt-watermark" aria-hidden="true">
@@ -343,7 +356,7 @@
     </main>
 
     <section id="rackWrap">
-      <div id="spectatorBottomBar" class="hidden items-center justify-center gap-1.5 sm:gap-2 px-2.5 py-1 rounded-full bg-slate-950/85 border border-sky-400/60 text-sky-100 text-[10px] sm:text-xs font-bold shadow-xl backdrop-blur-md flex-wrap max-w-full">
+      <div id="spectatorBottomBar" class="hidden items-center justify-center gap-1.5 sm:gap-2 px-2.5 py-0.5 rounded-full bg-slate-950/85 border border-sky-400/60 text-sky-100 text-[10px] sm:text-xs font-bold shadow-xl backdrop-blur-md flex-wrap max-w-full">
         <span class="px-1.5 py-0.5 rounded-full bg-sky-500/25 border border-sky-400/60 text-sky-300 text-[10px] font-black shrink-0">👀 관전 패</span>
         <span id="spectatorStatusInfo" class="text-amber-300 font-black truncate max-w-[160px] sm:max-w-xs">플레이어를 클릭해 패를 확인하세요</span>
         <div id="spectatorPlayerTabs" class="flex items-center gap-1 flex-wrap justify-center"></div>
@@ -819,6 +832,8 @@
     function updateFullscreenUI() {
       const active = isNativeFullscreen() || isExpandedMode;
       document.body.classList.toggle('fullscreen-table-mode', active);
+      btnExitFullscreenFloating.classList.toggle('hidden', !active);
+      btnExitFullscreenFloating.classList.toggle('flex', active);
       fullscreenIcon.textContent = active ? '🗗' : '⛶';
       fullscreenLabel.textContent = active ? '창모드' : '전체화면';
       btnFullscreen.classList.toggle('text-amber-300', active);
@@ -1326,7 +1341,6 @@
 
     function tryPackGroupsIntoCols(groups, maxCols) {
       function packList(list) {
-        const rows = [];
         let curR = 0, curC = 0;
         const placed = [];
         for (const g of list) {
@@ -1335,7 +1349,6 @@
           if (curC > 0 && curC + len > maxCols) { curR++; curC = 0; }
           if (curR >= GRID_ROWS) return null;
           placed.push({ row: curR, col: curC, tiles: g.tiles });
-          rows[curR] = true;
           curC += len + 1;
           if (curC >= maxCols) { curR++; curC = 0; }
         }
@@ -1345,7 +1358,6 @@
       const inOrder = packList(groups);
       if (inOrder) return inOrder;
 
-      // 순서대로 안 들어가면 긴 세트부터 빈 줄에 채워 8줄 내 압축 시도 (First-Fit Decreasing)
       const byLen = [...groups].sort((a, b) => b.tiles.length - a.tiles.length);
       const rowLens = Array(GRID_ROWS).fill(0);
       const rowItems = Array.from({ length: GRID_ROWS }, () => []);
@@ -1367,10 +1379,7 @@
       const placed = [];
       let usedRows = 0;
       for (let r = 0; r < GRID_ROWS; r++) {
-        if (rowItems[r].length > 0) {
-          usedRows = r + 1;
-          placed.push(...rowItems[r]);
-        }
+        if (rowItems[r].length > 0) { usedRows = r + 1; placed.push(...rowItems[r]); }
       }
       return { usedRows, placed };
     }
@@ -1385,10 +1394,8 @@
 
       let minC = GRID_COLS, maxC = -1, minR = GRID_ROWS, maxR = -1;
       for (const g of groups) {
-        if (g.startCol < minC) minC = g.startCol;
-        if (g.endCol > maxC) maxC = g.endCol;
-        if (g.row < minR) minR = g.row;
-        if (g.row > maxR) maxR = g.row;
+        if (g.startCol < minC) minC = g.startCol; if (g.endCol > maxC) maxC = g.endCol;
+        if (g.row < minR) minR = g.row; if (g.row > maxR) maxR = g.row;
       }
       const curSpanCols = maxC - minC + 1, curSpanRows = maxR - minR + 1;
       const curTileW = calcFitTileWidth(availW, availH, Math.max(curSpanCols, 8), Math.max(curSpanRows, 4), gapRatio);
@@ -1401,21 +1408,15 @@
         const packed = tryPackGroupsIntoCols(groups, targetCols);
         if (!packed) continue;
         const candTileW = calcFitTileWidth(availW, availH, Math.max(targetCols, 8), Math.max(packed.usedRows, 4), gapRatio);
-        if (candTileW > bestTileW) {
-          bestTileW = candTileW;
-          bestPlan = { targetCols, ...packed };
-        }
+        if (candTileW > bestTileW) { bestTileW = candTileW; bestPlan = { targetCols, ...packed }; }
       }
-
       if (!bestPlan) return false;
 
       const colOffset = Math.max(0, Math.floor((GRID_COLS - bestPlan.targetCols) / 2));
       const rowOffset = Math.max(0, Math.floor((GRID_ROWS - bestPlan.usedRows) / 2));
       const nextBoard = Array.from({ length: GRID_ROWS }, () => Array(GRID_COLS).fill(null));
       for (const item of bestPlan.placed) {
-        for (let i = 0; i < item.tiles.length; i++) {
-          nextBoard[rowOffset + item.row][colOffset + item.col + i] = item.tiles[i];
-        }
+        for (let i = 0; i < item.tiles.length; i++) nextBoard[rowOffset + item.row][colOffset + item.col + i] = item.tiles[i];
       }
       state.board = nextBoard;
       return true;
@@ -1770,7 +1771,6 @@
           state.viewColStart = Math.floor((GRID_COLS - state.viewCols) / 2);
           state.viewRowStart = Math.max(0, Math.floor((GRID_ROWS - state.viewRows) / 2));
         } else {
-          // 모바일에서 위아래 빈 줄까지 최대한 활용해 카드가 작아지는 것을 방지
           const rawSpanCols = maxC - minC + 1;
           const rawSpanRows = maxR - minR + 1;
           const padCol = isCompact ? (rawSpanCols >= fitCols ? 0 : 1) : 2;
@@ -2013,11 +2013,11 @@
       } else { ensureMyRackCapacity(); displayRack = state.myRack; }
 
       const rowSize = Math.floor(displayRack.length / 2), wrapRect = rackWrap.getBoundingClientRect();
-      const fallbackReserve = layoutMode === 'compact-portrait' ? (state.isSpectator ? 16 : 70) : layoutMode === 'compact-landscape' ? (state.isSpectator ? 84 : 144) : (state.isSpectator ? 120 : 210);
+      const fallbackReserve = layoutMode === 'compact-portrait' ? (state.isSpectator ? 12 : 66) : layoutMode === 'compact-landscape' ? (state.isSpectator ? 80 : 140) : (state.isSpectator ? 116 : 206);
       const availRackW = wrapRect.width > 80 ? wrapRect.width : Math.max(180, window.innerWidth - fallbackReserve);
       const usableW = Math.max(140, availRackW - (layoutMode === 'desktop' ? 22 : 12) - rowSize * 2);
-      const hRatio = layoutMode === 'compact-portrait' ? 0.086 : layoutMode === 'compact-landscape' ? 0.105 : 0.112;
-      const maxTileH = Math.max(30, Math.min(72, Math.floor(window.innerHeight * hRatio)));
+      const hRatio = layoutMode === 'compact-portrait' ? 0.068 : layoutMode === 'compact-landscape' ? 0.095 : 0.11;
+      const maxTileH = Math.max(28, Math.min(68, Math.floor(window.innerHeight * hRatio)));
       const tileW = Math.max(16, Math.min(54, Math.floor(usableW / rowSize), Math.floor(maxTileH / 1.38))), tileH = Math.round(tileW * 1.38);
 
       for (let i = 0; i < displayRack.length; i++) {
@@ -2216,6 +2216,7 @@
       interact.snapTarget = computeDropTargetAt(e.clientX, e.clientY);
       updateMagnetGhost(interact.snapTarget); highlightRackHover(interact.snapTarget); emitDragPreviewThrottled(interact.snapTarget);
     }
+
     function onGlobalPointerCancel(e) { if (interact.active && isMatchingPointer(e)) onGlobalPointerUp(e); }
     function onMouseUpFallback(e) { if (interact.active && interact.pointerType === 'mouse') onGlobalPointerUp(e); }
 
