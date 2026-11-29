@@ -2,7 +2,7 @@
 <html lang="ko">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
   <title>루미큐브클럽 온라인 게임</title>
 
   <!-- 카카오톡 / SNS 공유용 오픈그래프(Open Graph) 메타 태그 -->
@@ -55,13 +55,15 @@
       margin: 0;
       padding: 0;
       width: 100%;
-      height: 100%;
+      height: 100vh;
+      height: 100dvh;
       overflow: hidden;
       font-family: 'Pretendard Variable', Pretendard, -apple-system, BlinkMacSystemFont, system-ui, 'Malgun Gothic', sans-serif;
       background: #071b42;
       color: #f8fafc;
       overscroll-behavior: none;
       touch-action: none;
+      padding-bottom: env(safe-area-inset-bottom, 0px);
     }
 
     /* Split-screen chat layout offset */
@@ -82,14 +84,14 @@
       }
       body.chat-split-open {
         padding-right: 0;
-        padding-bottom: 42vh;
+        padding-bottom: 38vh;
       }
       body.chat-split-open #waitingModal,
       body.chat-split-open #gameOverModal,
       body.chat-split-open #helpModal,
       body.chat-split-open #confirmActionModal {
         right: 0;
-        bottom: 42vh;
+        bottom: 38vh;
       }
     }
 
@@ -145,6 +147,163 @@
       line-height: 1;
     }
 
+    /* ==================== RESPONSIVE TABLE GRID ==================== */
+    #tableRoot {
+      display: grid;
+      grid-template-columns: auto minmax(0, 1fr) auto;
+      grid-template-rows: minmax(0, 1fr) auto;
+      grid-template-areas:
+        "players board controls"
+        "players rack  controls";
+      gap: 4px 8px;
+      padding: 0 8px 6px 8px;
+    }
+
+    #playersBar {
+      grid-area: players;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      padding: 4px 0;
+      width: 96px;
+    }
+
+    #boardViewport {
+      grid-area: board;
+      min-width: 0;
+      min-height: 0;
+      position: relative;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      overflow: hidden;
+    }
+
+    #rackWrap {
+      grid-area: rack;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 4px;
+    }
+
+    #rightControlsAside {
+      grid-area: controls;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: flex-end;
+      gap: 10px;
+      padding-bottom: 4px;
+      width: 82px;
+    }
+
+    #tableRoot.spectator-active {
+      grid-template-areas:
+        "players board board"
+        "players rack  rack";
+    }
+
+    /* Portrait Mobile / Portrait Tablet: Players move to compact top strip -> Board gets 100% width! */
+    body.layout-compact-portrait #tableRoot {
+      grid-template-columns: minmax(0, 1fr) auto;
+      grid-template-rows: auto minmax(0, 1fr) auto;
+      grid-template-areas:
+        "players  players"
+        "board    board"
+        "rack     controls";
+      gap: 3px 5px;
+      padding: 0 5px 5px 5px;
+    }
+
+    body.layout-compact-portrait #tableRoot.spectator-active {
+      grid-template-areas:
+        "players players"
+        "board   board"
+        "rack    rack";
+    }
+
+    body.layout-compact-portrait #playersBar {
+      flex-direction: row;
+      align-items: center;
+      justify-content: space-around;
+      width: 100%;
+      padding: 2px 2px;
+      gap: 4px;
+    }
+
+    body.layout-compact-portrait #rightControlsAside {
+      width: 54px;
+      gap: 5px;
+      padding-bottom: 0;
+      justify-content: flex-end;
+    }
+
+    body.layout-compact-portrait #rightControlsAside .rk-sort-btn {
+      padding-top: 7px;
+      padding-bottom: 7px;
+      font-size: 14px;
+      line-height: 1.1;
+    }
+
+    body.layout-compact-portrait #btnEndTurn {
+      min-height: 76px;
+      padding-top: 6px;
+      padding-bottom: 6px;
+      gap: 2px;
+      border-radius: 18px;
+    }
+
+    body.layout-compact-portrait #btnEndTurnSymbol {
+      font-size: 26px;
+      margin-top: 0;
+    }
+
+    body.layout-compact-portrait #btnEndTurnLabel {
+      font-size: 11px;
+    }
+
+    body.layout-compact-portrait #btnEndTurn .pool-badge-row {
+      font-size: 11px;
+    }
+
+    /* Short Landscape Mobile: Compact sidebars so vertical space is maximized */
+    body.layout-compact-landscape #tableRoot {
+      gap: 3px 5px;
+      padding: 0 5px 4px 5px;
+    }
+
+    body.layout-compact-landscape #playersBar {
+      width: 68px;
+      padding: 1px 0;
+    }
+
+    body.layout-compact-landscape #rightControlsAside {
+      width: 58px;
+      gap: 6px;
+    }
+
+    body.layout-compact-landscape #rightControlsAside .rk-sort-btn {
+      padding-top: 8px;
+      padding-bottom: 8px;
+      font-size: 14px;
+    }
+
+    body.layout-compact-landscape #btnEndTurn {
+      min-height: 88px;
+      padding-top: 8px;
+      padding-bottom: 8px;
+      gap: 3px;
+      border-radius: 20px;
+    }
+
+    body.layout-compact-landscape #btnEndTurnSymbol {
+      font-size: 28px;
+      margin-top: 0;
+    }
+
     #boardViewport, #boardGrid, #woodRack {
       touch-action: none;
     }
@@ -153,10 +312,10 @@
     .rk-tile {
       position: relative;
       background: linear-gradient(180deg, var(--tile-top) 0%, #f3eee2 68%, var(--tile-bot) 100%);
-      border-radius: 5px;
+      border-radius: 4px;
       box-shadow:
         0 2px 0 var(--tile-bevel),
-        0 4px 8px rgba(4, 14, 38, 0.55),
+        0 3px 6px rgba(4, 14, 38, 0.55),
         inset 0 1px 0 rgba(255, 255, 255, 0.98),
         inset 0 -1px 1px rgba(145, 136, 118, 0.35);
       border: 1px solid #d5cebe;
@@ -231,12 +390,20 @@
         inset 0 1px 0 rgba(255, 255, 255, 0.95);
     }
 
+    .rk-tile.ai-placed-turn {
+      box-shadow:
+        0 2px 0 #c78b4b,
+        0 0 8px rgba(251, 146, 60, 0.72),
+        0 0 0 1.5px rgba(254, 215, 170, 0.9),
+        inset 0 1px 0 rgba(255, 255, 255, 0.95);
+    }
+
     .rk-tile.ai-highlight {
-      animation: aiPulse 1.1s ease-out;
+      animation: aiPulse 0.85s ease-out;
     }
 
     @keyframes aiPulse {
-      0% { transform: scale(1.16); box-shadow: 0 0 14px #fb923c, 0 0 0 2.5px #fed7aa; }
+      0% { transform: scale(1.18); box-shadow: 0 0 16px #fb923c, 0 0 0 2.5px #fed7aa; }
       100% { transform: scale(1); }
     }
 
@@ -378,14 +545,14 @@
       bottom: 3px;
       font-family: 'Playfair Display', Georgia, serif;
       font-weight: 900;
-      font-size: 13px;
+      font-size: 12px;
       color: rgba(105, 64, 28, 0.42);
       text-shadow: 0 1px 0 rgba(255, 232, 198, 0.35);
       pointer-events: none;
     }
 
     .rack-slot {
-      border-radius: 5px;
+      border-radius: 4px;
       display: flex;
       align-items: center;
       justify-content: center;
@@ -479,6 +646,7 @@
       bottom: 0 !important;
       width: var(--split-chat-w);
       height: 100vh;
+      height: 100dvh;
       border-radius: 0;
       border-top: 0;
       border-right: 0;
@@ -492,7 +660,7 @@
         right: 0 !important;
         bottom: 0 !important;
         width: 100vw;
-        height: 42vh;
+        height: 38vh;
         border-radius: 16px 16px 0 0;
         border-top: 1.5px solid rgba(96, 165, 250, 0.65);
       }
@@ -544,7 +712,7 @@
     }
   </style>
 </head>
-<body class="rummikub-table h-screen w-screen overflow-hidden flex flex-col">
+<body class="rummikub-table w-screen overflow-hidden flex flex-col">
 
   <!-- Center Embossed Felt Watermark -->
   <div class="felt-watermark" aria-hidden="true">
@@ -553,22 +721,22 @@
   </div>
 
   <!-- TOP UTILITY BAR -->
-  <div class="relative z-30 flex items-center justify-between px-2 sm:px-3 pt-1.5 pb-0.5 pointer-events-none gap-1">
+  <div class="relative z-30 flex items-center justify-between px-2 sm:px-3 pt-1 pb-0.5 pointer-events-none gap-1 shrink-0">
     <div id="topLeftHudBadges" class="flex items-center gap-1 sm:gap-1.5 pointer-events-auto flex-wrap transition-all">
-      <div id="roomCodeBadgeWrap" class="hidden items-center gap-1 px-2.5 py-1 rounded-full bg-slate-950/65 border border-amber-400/60 text-amber-300 text-[11px] font-black backdrop-blur-sm">
+      <div id="roomCodeBadgeWrap" class="hidden items-center gap-1 px-2 py-0.5 sm:px-2.5 sm:py-1 rounded-full bg-slate-950/65 border border-amber-400/60 text-amber-300 text-[10px] sm:text-[11px] font-black backdrop-blur-sm">
         <span class="opacity-75">방</span>
         <span id="hudRoomCode" class="tracking-widest">----</span>
       </div>
-      <div id="meldStatusBadge" class="px-2.5 py-1 rounded-full bg-slate-950/55 border border-amber-400/50 text-amber-200 text-[11px] font-bold backdrop-blur-sm">
+      <div id="meldStatusBadge" class="px-2 py-0.5 sm:px-2.5 sm:py-1 rounded-full bg-slate-950/55 border border-amber-400/50 text-amber-200 text-[10px] sm:text-[11px] font-bold backdrop-blur-sm">
         첫 등록: 0 / 30점
       </div>
-      <div id="spectatorModeBadge" class="hidden px-2.5 py-1 rounded-full bg-sky-950/85 border border-sky-400/75 text-sky-200 text-[11px] font-black backdrop-blur-sm">
+      <div id="spectatorModeBadge" class="hidden px-2 py-0.5 sm:px-2.5 sm:py-1 rounded-full bg-sky-950/85 border border-sky-400/75 text-sky-200 text-[10px] sm:text-[11px] font-black backdrop-blur-sm">
         👀 관전 모드
       </div>
-      <div id="spectatorCountBadge" class="hidden px-2 py-1 rounded-full bg-slate-950/65 border border-sky-400/50 text-sky-200 text-[11px] font-bold backdrop-blur-sm">
+      <div id="spectatorCountBadge" class="hidden px-2 py-0.5 rounded-full bg-slate-950/65 border border-sky-400/50 text-sky-200 text-[10px] sm:text-[11px] font-bold backdrop-blur-sm">
         👀 0
       </div>
-      <div id="finalRoundBadge" class="hidden px-2.5 py-1 rounded-full bg-rose-950/85 border border-rose-400/80 text-rose-100 text-[11px] font-black backdrop-blur-sm animate-pulse">
+      <div id="finalRoundBadge" class="hidden px-2 py-0.5 sm:px-2.5 sm:py-1 rounded-full bg-rose-950/85 border border-rose-400/80 text-rose-100 text-[10px] sm:text-[11px] font-black backdrop-blur-sm animate-pulse">
         🔥 마지막 라운드
       </div>
       <div id="turnStatusText" class="hidden md:flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-slate-950/45 border border-blue-400/30 text-blue-100 text-[11px] font-semibold backdrop-blur-sm max-w-xs truncate">
@@ -578,20 +746,22 @@
     </div>
 
     <div class="flex items-center gap-1 pointer-events-auto shrink-0">
-      <button id="btnLeaveRoom" type="button" class="hidden rk-pill-capsule px-2 sm:px-2.5 py-1 rounded-full text-[11px] font-bold text-amber-200 hover:brightness-110 transition items-center gap-1" title="방 떠나기">
+      <button id="btnLeaveRoom" type="button" class="hidden rk-pill-capsule px-2 sm:px-2.5 py-1 rounded-full text-[10px] sm:text-[11px] font-bold text-amber-200 hover:brightness-110 transition items-center gap-1" title="방 떠나기">
         <span>🚪</span>
-        <span>방 떠나기</span>
+        <span class="hidden sm:inline">방 떠나기</span>
+        <span class="sm:hidden">나가기</span>
       </button>
-      <button id="btnCloseRoom" type="button" class="hidden px-2 sm:px-2.5 py-1 rounded-full bg-rose-900/90 border border-rose-400/70 text-[11px] font-black text-rose-100 hover:bg-rose-800 shadow-lg transition items-center gap-1" title="방 종료 (개설자 전용)">
+      <button id="btnCloseRoom" type="button" class="hidden px-2 sm:px-2.5 py-1 rounded-full bg-rose-900/90 border border-rose-400/70 text-[10px] sm:text-[11px] font-black text-rose-100 hover:bg-rose-800 shadow-lg transition items-center gap-1" title="방 종료 (개설자 전용)">
         <span>⛔</span>
-        <span>방 종료</span>
+        <span class="hidden sm:inline">방 종료</span>
+        <span class="sm:hidden">종료</span>
       </button>
-      <button id="btnInGameChat" type="button" class="hidden relative rk-pill-capsule px-2.5 py-1 rounded-full text-[11px] font-bold text-emerald-200 hover:brightness-110 transition items-center gap-1" title="채팅창 열기/닫기">
+      <button id="btnInGameChat" type="button" class="hidden relative rk-pill-capsule px-2 sm:px-2.5 py-1 rounded-full text-[10px] sm:text-[11px] font-bold text-emerald-200 hover:brightness-110 transition items-center gap-1" title="채팅창 열기/닫기">
         <span>💬</span>
         <span class="hidden sm:inline">채팅</span>
         <span id="inGameChatBadge" class="hidden min-w-[16px] h-4 px-1 rounded-full bg-rose-500 text-white text-[10px] font-black items-center justify-center leading-none">0</span>
       </button>
-      <button id="btnSound" type="button" class="rk-pill-capsule px-2.5 py-1 rounded-full text-xs font-bold text-blue-100 hover:brightness-110 transition" title="효과음 켜기/끄기">
+      <button id="btnSound" type="button" class="rk-pill-capsule px-2 sm:px-2.5 py-1 rounded-full text-xs font-bold text-blue-100 hover:brightness-110 transition" title="효과음 켜기/끄기">
         <span id="soundIcon">🔊</span>
       </button>
     </div>
@@ -652,78 +822,76 @@
     </form>
   </div>
 
-  <!-- MAIN TABLE AREA -->
-  <div class="relative z-10 flex-1 flex items-stretch min-h-0 w-full px-1 sm:px-2 pb-1.5 gap-1 sm:gap-2">
+  <!-- MAIN TABLE AREA (Responsive CSS Grid) -->
+  <div id="tableRoot" class="relative z-10 flex-1 min-h-0 w-full">
 
-    <!-- LEFT SIDEBAR: Player Avatars & 40s Circular Timer -->
-    <aside id="playersBar" class="flex flex-col justify-between py-1 shrink-0 w-20 sm:w-[110px] z-20"></aside>
+    <!-- PLAYERS BAR (Desktop: Left column / Mobile Portrait: Compact top strip) -->
+    <aside id="playersBar" class="z-20"></aside>
 
-    <!-- CENTER COLUMN: Board + Wooden Rack / Spectator Bar -->
-    <div class="flex-1 min-w-0 flex flex-col items-center justify-between gap-1 min-h-0">
-      <main id="boardViewport" class="flex-1 w-full min-h-0 relative flex items-end justify-center pb-1 overflow-hidden">
-        <div id="boardGrid" class="relative rounded-xl"></div>
-        <div id="magnetGhost" class="magnet-ghost" style="display:none;"></div>
-        <div id="remoteDragGhost" class="remote-drag-ghost"></div>
+    <!-- BOARD VIEWPORT -->
+    <main id="boardViewport">
+      <div id="boardGrid" class="relative rounded-xl"></div>
+      <div id="magnetGhost" class="magnet-ghost" style="display:none;"></div>
+      <div id="remoteDragGhost" class="remote-drag-ghost"></div>
 
-        <!-- Floating Selected-Tiles Banner -->
-        <div id="liftedBanner" class="hidden absolute top-1 left-1/2 -translate-x-1/2 z-30 flex items-center gap-2 bg-amber-400 text-slate-950 font-extrabold text-[11px] sm:text-xs px-3 py-1 rounded-full shadow-lg border border-white">
-          <span id="liftedBannerText">3개 선택됨 — 보드로 드래그해 놓으세요</span>
-          <button id="btnCancelLifted" type="button" class="px-2 py-0.5 rounded-full bg-slate-950/20 hover:bg-slate-950/35 text-[10px]">취소</button>
+      <!-- Floating Selected-Tiles Banner -->
+      <div id="liftedBanner" class="hidden absolute top-1 left-1/2 -translate-x-1/2 z-30 flex items-center gap-2 bg-amber-400 text-slate-950 font-extrabold text-[11px] sm:text-xs px-3 py-1 rounded-full shadow-lg border border-white whitespace-nowrap">
+        <span id="liftedBannerText">3개 선택됨 — 보드로 드래그해 놓으세요</span>
+        <button id="btnCancelLifted" type="button" class="px-2 py-0.5 rounded-full bg-slate-950/20 hover:bg-slate-950/35 text-[10px]">취소</button>
+      </div>
+
+      <!-- My Turn Alert Overlay -->
+      <div id="myTurnAlert" class="pointer-events-none hidden fixed inset-x-0 top-14 sm:top-16 z-50 flex justify-center px-4">
+        <div class="px-5 py-2 sm:px-6 sm:py-2.5 rounded-2xl bg-gradient-to-r from-amber-500 via-yellow-400 to-amber-500 text-slate-950 font-black text-sm sm:text-xl shadow-[0_0_28px_rgba(251,191,36,0.85)] border-2 border-white animate-bounce flex items-center gap-2">
+          <span>🔔</span>
+          <span>내 차례입니다! (40초)</span>
         </div>
+      </div>
 
-        <!-- My Turn Alert Overlay -->
-        <div id="myTurnAlert" class="pointer-events-none hidden fixed inset-x-0 top-16 z-50 flex justify-center px-4">
-          <div class="px-6 py-2.5 rounded-2xl bg-gradient-to-r from-amber-500 via-yellow-400 to-amber-500 text-slate-950 font-black text-base sm:text-xl shadow-[0_0_28px_rgba(251,191,36,0.85)] border-2 border-white animate-bounce flex items-center gap-2">
-            <span>🔔</span>
-            <span>내 차례입니다! (40초)</span>
-          </div>
-        </div>
+      <!-- Toast Notification -->
+      <div id="toastBox" class="pointer-events-none fixed top-12 sm:top-14 left-1/2 -translate-x-1/2 z-50 transition-all duration-200 opacity-0 translate-y-2 max-w-[92vw]">
+        <div id="toastInner" class="px-3.5 py-1.5 rounded-xl bg-slate-950/90 border border-blue-400/50 text-white text-xs font-bold shadow-2xl text-center"></div>
+      </div>
+    </main>
 
-        <!-- Toast Notification -->
-        <div id="toastBox" class="pointer-events-none fixed top-14 left-1/2 -translate-x-1/2 z-50 transition-all duration-200 opacity-0 translate-y-2">
-          <div id="toastInner" class="px-3.5 py-1.5 rounded-xl bg-slate-950/90 border border-blue-400/50 text-white text-xs font-bold shadow-2xl"></div>
-        </div>
-      </main>
+    <!-- BOTTOM NATURAL WOODEN 2-TIER RACK / SPECTATOR BAR -->
+    <section id="rackWrap">
+      <div id="spectatorBottomBar" class="hidden items-center justify-center gap-1.5 sm:gap-2 px-2.5 py-1 rounded-full bg-slate-950/85 border border-sky-400/60 text-sky-100 text-[10px] sm:text-xs font-bold shadow-xl backdrop-blur-md flex-wrap max-w-full">
+        <span class="px-1.5 py-0.5 rounded-full bg-sky-500/25 border border-sky-400/60 text-sky-300 text-[10px] font-black shrink-0">👀 관전 패</span>
+        <span id="spectatorStatusInfo" class="text-amber-300 font-black truncate max-w-[160px] sm:max-w-xs">플레이어를 클릭해 패를 확인하세요</span>
+        <div id="spectatorPlayerTabs" class="flex items-center gap-1 flex-wrap justify-center"></div>
+        <span class="text-blue-200/85 font-black shrink-0">🂠 <span id="spectatorPoolCount">106</span></span>
+      </div>
+      <div id="woodRack" class="wood-rack px-1.5 sm:px-2.5 pt-1 pb-1.5 sm:pb-2 max-w-full">
+        <div id="rackRow0" class="wood-tier gap-0.5 pb-0.5"></div>
+        <div id="rackRow1" class="wood-tier gap-0.5 pt-1 pb-0.5 border-b-0 shadow-none"></div>
+        <div class="wood-rack-logo">Rummikub</div>
+      </div>
+    </section>
 
-      <!-- Bottom Natural Wooden 2-Tier Rack / Spectator Bar -->
-      <section id="rackWrap" class="w-full flex flex-col items-center justify-center shrink-0 pt-0.5 gap-1">
-        <div id="spectatorBottomBar" class="hidden items-center justify-center gap-1.5 sm:gap-2 px-3 py-1 rounded-full bg-slate-950/85 border border-sky-400/60 text-sky-100 text-[11px] sm:text-xs font-bold shadow-xl backdrop-blur-md flex-wrap max-w-full">
-          <span class="px-2 py-0.5 rounded-full bg-sky-500/25 border border-sky-400/60 text-sky-300 text-[10px] font-black shrink-0">👀 관전 패 보기</span>
-          <span id="spectatorStatusInfo" class="text-amber-300 font-black truncate max-w-[180px] sm:max-w-xs">플레이어를 클릭해 패를 확인하세요</span>
-          <div id="spectatorPlayerTabs" class="flex items-center gap-1"></div>
-          <span class="text-blue-200/85 font-black shrink-0">🂠 <span id="spectatorPoolCount">106</span></span>
-        </div>
-        <div id="woodRack" class="wood-rack px-1.5 sm:px-2.5 pt-1 pb-2 max-w-full">
-          <div id="rackRow0" class="wood-tier gap-0.5 pb-0.5"></div>
-          <div id="rackRow1" class="wood-tier gap-0.5 pt-1 pb-0.5 border-b-0 shadow-none"></div>
-          <div class="wood-rack-logo">Rummikub</div>
-        </div>
-      </section>
-    </div>
-
-    <!-- RIGHT SIDEBAR: 789/777 & Draw/Confirm (+) Pill -->
-    <aside id="rightControlsAside" class="flex flex-col items-center justify-end gap-3 pb-1 shrink-0 w-16 sm:w-[88px] z-20">
-      <div class="rk-pill-capsule w-full rounded-[26px] overflow-hidden flex flex-col">
+    <!-- RIGHT CONTROLS (Desktop: Right column / Mobile Portrait: Next to rack only) -->
+    <aside id="rightControlsAside" class="z-20">
+      <div class="rk-pill-capsule w-full rounded-[22px] sm:rounded-[26px] overflow-hidden flex flex-col">
         <button id="btnSortRun" type="button"
-          class="w-full py-3.5 sm:py-5 flex items-center justify-center font-black text-lg sm:text-2xl text-white hover:bg-white/10 active:scale-95 transition tracking-tight"
+          class="rk-sort-btn w-full py-3 sm:py-5 flex items-center justify-center font-black text-lg sm:text-2xl text-white hover:bg-white/10 active:scale-95 transition tracking-tight"
           title="789 연속 정렬 (같은 색 연속 숫자)">
           789
         </button>
-        <div class="h-[1px] bg-blue-300/35 mx-2"></div>
+        <div class="h-[1px] bg-blue-300/35 mx-1.5 sm:mx-2"></div>
         <button id="btnSortGroup" type="button"
-          class="w-full py-3.5 sm:py-5 flex items-center justify-center font-black text-lg sm:text-2xl text-white hover:bg-white/10 active:scale-95 transition tracking-tight"
+          class="rk-sort-btn w-full py-3 sm:py-5 flex items-center justify-center font-black text-lg sm:text-2xl text-white hover:bg-white/10 active:scale-95 transition tracking-tight"
           title="777 숫자 정렬 (같은 숫자 다른 색)">
           777
         </button>
       </div>
 
       <button id="btnEndTurn" type="button"
-        class="rk-draw-pill w-full rounded-[30px] py-3.5 sm:py-5 flex flex-col items-center justify-between gap-2 text-white active:scale-95 transition min-h-[126px] sm:min-h-[160px]"
+        class="rk-draw-pill w-full rounded-[24px] sm:rounded-[30px] py-3 sm:py-5 flex flex-col items-center justify-between gap-1.5 sm:gap-2 text-white active:scale-95 transition min-h-[112px] sm:min-h-[156px]"
         title="타일 뽑기 또는 턴 완료">
-        <span id="btnEndTurnSymbol" class="text-4xl sm:text-5xl font-normal text-amber-300 leading-none mt-1">+</span>
-        <span id="btnEndTurnLabel" class="text-xs sm:text-base font-extrabold text-blue-100 leading-tight text-center px-1">뽑기</span>
-        <div class="flex items-center gap-1 text-sm sm:text-base font-black text-blue-100">
-          <span class="opacity-85 text-sm sm:text-base">🂠</span>
+        <span id="btnEndTurnSymbol" class="text-4xl sm:text-5xl font-normal text-amber-300 leading-none mt-0.5">+</span>
+        <span id="btnEndTurnLabel" class="text-xs sm:text-base font-extrabold text-blue-100 leading-tight text-center px-0.5">뽑기</span>
+        <div class="pool-badge-row flex items-center gap-0.5 sm:gap-1 text-xs sm:text-base font-black text-blue-100">
+          <span class="opacity-85">🂠</span>
           <span id="poolCountBadge">106</span>
         </div>
       </button>
@@ -752,15 +920,15 @@
 
   <!-- 1. NICKNAME ENTRY MODAL (FIRST SCREEN) -->
   <div id="nicknameModal" class="fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-4">
-    <div class="w-full max-w-md rounded-2xl bg-[#0b2759] border border-blue-400/45 shadow-2xl overflow-hidden">
-      <div class="px-6 py-6 bg-gradient-to-b from-[#17468f] to-[#0b2759] border-b border-blue-400/30 text-center">
+    <div class="w-full max-w-md max-h-[92dvh] overflow-y-auto custom-scroll rounded-2xl bg-[#0b2759] border border-blue-400/45 shadow-2xl">
+      <div class="px-6 py-5 sm:py-6 bg-gradient-to-b from-[#17468f] to-[#0b2759] border-b border-blue-400/30 text-center">
         <div class="text-xs font-bold text-amber-300 tracking-widest uppercase">The Original · Online</div>
         <h1 class="text-3xl sm:text-4xl font-black text-white tracking-tight mt-0.5" style="font-family: 'Playfair Display', Georgia, serif;">Rummikub</h1>
         <p class="text-xs text-blue-200/85 mt-1.5">닉네임을 입력하고 루미큐브 클럽에 입장하세요</p>
         <div class="text-[11px] font-extrabold text-amber-200/90 mt-1">by 달님,별님</div>
       </div>
 
-      <div class="p-6 space-y-4">
+      <div class="p-5 sm:p-6 space-y-4">
         <div>
           <label for="inputPlayerName" class="block text-xs font-bold text-blue-200 uppercase tracking-wider mb-1.5">플레이어 닉네임 (자동 저장)</label>
           <input id="inputPlayerName" type="text" maxlength="14" placeholder="닉네임을 입력하세요"
@@ -785,7 +953,7 @@
 
   <!-- 2. CHAT LOBBY MODAL (루미큐브 클럽) -->
   <div id="chatLobbyModal" class="hidden fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-2 sm:p-4">
-    <div class="w-full max-w-2xl h-[92vh] sm:h-[84vh] max-h-[760px] rounded-2xl bg-[#0b2759] border border-blue-400/50 shadow-2xl overflow-hidden flex flex-col">
+    <div class="w-full max-w-2xl h-[92dvh] sm:h-[84dvh] max-h-[760px] rounded-2xl bg-[#0b2759] border border-blue-400/50 shadow-2xl overflow-hidden flex flex-col">
       <div class="px-4 py-3 bg-gradient-to-b from-[#17468f] to-[#0d2e69] border-b border-blue-400/35 flex items-center justify-between gap-2 shrink-0">
         <div class="min-w-0">
           <div class="flex items-center gap-2">
@@ -819,7 +987,7 @@
       <div class="p-3 bg-[#091f4a] border-t border-blue-400/30 space-y-2 shrink-0">
         <form id="lobbyChatForm" class="flex items-center gap-2">
           <input id="inputChatMessage" type="text" maxlength="200" autocomplete="off" placeholder="루미큐브 클럽에 메시지를 입력하세요..."
-            class="flex-1 px-3.5 py-2.5 rounded-xl bg-slate-950/75 border border-blue-500/50 text-white text-sm font-medium focus:outline-none focus:border-amber-400" />
+            class="flex-1 min-w-0 px-3.5 py-2.5 rounded-xl bg-slate-950/75 border border-blue-500/50 text-white text-sm font-medium focus:outline-none focus:border-amber-400" />
           <button id="btnSendChat" type="submit"
             class="px-4 py-2.5 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 font-black text-sm shadow transition active:scale-95 shrink-0">
             전송
@@ -838,7 +1006,7 @@
 
   <!-- 3. GAME MENU MODAL -->
   <div id="gameMenuModal" class="hidden fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4">
-    <div class="w-full max-w-md max-h-[88vh] flex flex-col rounded-2xl bg-[#0b2759] border border-amber-400/55 shadow-2xl overflow-hidden">
+    <div class="w-full max-w-md max-h-[88dvh] flex flex-col rounded-2xl bg-[#0b2759] border border-amber-400/55 shadow-2xl overflow-hidden">
       <div class="px-5 py-3.5 bg-gradient-to-b from-[#17468f] to-[#0b2759] border-b border-blue-400/30 flex items-center justify-between shrink-0">
         <div class="flex items-center gap-2">
           <span class="text-lg">🎮</span>
@@ -888,8 +1056,8 @@
 
   <!-- WAITING ROOM MODAL -->
   <div id="waitingModal" class="hidden fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4">
-    <div class="w-full max-w-md rounded-2xl bg-[#0b2759] border border-blue-400/50 shadow-2xl overflow-hidden">
-      <div class="px-6 py-4 bg-gradient-to-b from-[#17468f] to-[#0b2759] border-b border-blue-400/30 text-center">
+    <div class="w-full max-w-md max-h-[90dvh] flex flex-col rounded-2xl bg-[#0b2759] border border-blue-400/50 shadow-2xl overflow-hidden">
+      <div class="px-6 py-4 bg-gradient-to-b from-[#17468f] to-[#0b2759] border-b border-blue-400/30 text-center shrink-0">
         <div class="text-xs font-bold text-blue-200">친구에게 아래 4자리 참여 코드를 알려주세요</div>
         <div class="mt-2 flex items-center justify-center gap-2">
           <span id="waitingRoomCode" class="text-4xl font-black tracking-[0.22em] text-amber-300">0000</span>
@@ -897,7 +1065,7 @@
         </div>
       </div>
 
-      <div class="p-5 space-y-4">
+      <div class="p-5 space-y-4 overflow-y-auto custom-scroll">
         <div>
           <div class="flex items-center justify-between text-xs font-bold text-blue-200 mb-2">
             <span>참가자 목록</span>
@@ -934,19 +1102,19 @@
   <!-- GAME OVER MODAL -->
   <div id="gameOverModal" class="hidden fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-4">
     <canvas id="victoryFxCanvas" class="pointer-events-none fixed inset-0 w-full h-full z-0"></canvas>
-    <div class="relative z-10 w-full max-w-md rounded-2xl bg-[#0b2759] border border-amber-400/60 shadow-2xl overflow-hidden text-center">
-      <div class="px-6 py-5 bg-gradient-to-b from-amber-500/25 to-transparent">
+    <div class="relative z-10 w-full max-w-md max-h-[90dvh] flex flex-col rounded-2xl bg-[#0b2759] border border-amber-400/60 shadow-2xl overflow-hidden text-center">
+      <div class="px-6 py-4 sm:py-5 bg-gradient-to-b from-amber-500/25 to-transparent shrink-0">
         <div id="victoryBannerWrap" class="hidden mb-2">
           <div class="victory-badge-anim inline-block px-4 py-1.5 rounded-full bg-amber-500/20 border border-amber-300/80 shadow-[0_0_24px_rgba(251,191,36,0.55)]">
             <span class="victory-gold-text text-xl sm:text-2xl font-black tracking-wide">🎊 축 승리! 🎉</span>
           </div>
         </div>
-        <div id="winnerTrophyIcon" class="text-4xl mb-1">🏆</div>
-        <h2 id="winnerTitle" class="text-2xl font-black text-amber-300">루미큐브! 승리!</h2>
+        <div id="winnerTrophyIcon" class="text-3xl sm:text-4xl mb-1">🏆</div>
+        <h2 id="winnerTitle" class="text-xl sm:text-2xl font-black text-amber-300">루미큐브! 승리!</h2>
         <p id="winnerSubtitle" class="text-xs text-blue-100/80 mt-1">모든 타일을 가장 먼저 내려놓았습니다.</p>
       </div>
-      <div id="scoreTable" class="px-6 py-3 space-y-2 text-left"></div>
-      <div class="p-5 border-t border-blue-800/70 flex gap-2">
+      <div id="scoreTable" class="px-5 sm:px-6 py-3 space-y-2 text-left overflow-y-auto custom-scroll"></div>
+      <div class="p-4 sm:p-5 border-t border-blue-800/70 flex gap-2 shrink-0">
         <button id="btnPlayAgain" type="button" class="flex-1 py-3 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-black text-sm shadow-lg transition">
           다시 하기
         </button>
@@ -1313,6 +1481,7 @@
     let lastTimerTickAt = Date.now();
     let resyncInFlight = false;
     let endTurnInFlight = false;
+    let layoutMode = 'desktop';
 
     let inGameChatOpen = false;
     let inGameChatUserMinimized = false;
@@ -1345,6 +1514,8 @@
       myRack: Array(20).fill(null),
       playedFromRackIds: new Set(),
       recentAITileIds: new Set(),
+      prevRecentAITileIds: new Set(),
+      newlyHighlightedAIIds: new Set(),
       hasBoardChanged: false,
       evalState: null,
       gameOverData: null,
@@ -1386,10 +1557,12 @@
     const lifted = { active: false, originType: null, tiles: [] };
 
     // ==================== DOM REFS ====================
+    const tableRoot = document.getElementById('tableRoot');
     const boardViewport = document.getElementById('boardViewport');
     const boardGrid = document.getElementById('boardGrid');
     const magnetGhost = document.getElementById('magnetGhost');
     const remoteDragGhost = document.getElementById('remoteDragGhost');
+    const rackWrap = document.getElementById('rackWrap');
     const woodRack = document.getElementById('woodRack');
     const rackRow0 = document.getElementById('rackRow0');
     const rackRow1 = document.getElementById('rackRow1');
@@ -1476,6 +1649,25 @@
     const inGameChatPeekText = document.getElementById('inGameChatPeekText');
 
     if (myPlayerName) inputPlayerName.value = myPlayerName;
+
+    // ==================== RESPONSIVE LAYOUT MODE ====================
+    function updateLayoutMode() {
+      const splitOffset = (inGameChatOpen && chatDisplayMode === 'split' && window.innerWidth >= 768) ? 320 : 0;
+      const w = Math.max(240, window.innerWidth - splitOffset);
+      const h = window.innerHeight;
+      const isPortrait = w < h;
+
+      let nextMode = 'desktop';
+      if (w < 768 || (isPortrait && w < 960)) {
+        nextMode = 'compact-portrait';
+      } else if (h < 540) {
+        nextMode = 'compact-landscape';
+      }
+
+      layoutMode = nextMode;
+      document.body.classList.toggle('layout-compact-portrait', nextMode === 'compact-portrait');
+      document.body.classList.toggle('layout-compact-landscape', nextMode === 'compact-landscape');
+    }
 
     let toastTimer = null;
     function showToast(msg, tone = 'info') {
@@ -1729,6 +1921,7 @@
       spectatorBottomBar.classList.add('hidden');
       spectatorBottomBar.classList.remove('flex');
       rightControlsAside.classList.remove('hidden');
+      tableRoot.classList.remove('spectator-active');
       roomCodeBadgeWrap.classList.add('hidden');
       roomCodeBadgeWrap.classList.remove('flex');
       finalRoundBadge.classList.add('hidden');
@@ -1855,7 +2048,9 @@
       }
       if (state.phase === 'playing' || state.phase === 'gameover') {
         requestAnimationFrame(() => {
+          updateLayoutMode();
           computeBoardDimensions(false);
+          renderPlayersSidebar();
           renderBoard();
           renderRack();
         });
@@ -1880,7 +2075,9 @@
       renderActiveChatTabMessages();
       if (state.phase === 'playing' || state.phase === 'gameover') {
         requestAnimationFrame(() => {
+          updateLayoutMode();
           computeBoardDimensions(false);
+          renderPlayersSidebar();
           renderBoard();
           renderRack();
         });
@@ -1897,7 +2094,9 @@
       updateInGameChatBadges();
       if (state.phase === 'playing' || state.phase === 'gameover') {
         requestAnimationFrame(() => {
+          updateLayoutMode();
           computeBoardDimensions(false);
+          renderPlayersSidebar();
           renderBoard();
           renderRack();
         });
@@ -2469,7 +2668,6 @@
       return groups;
     }
 
-    // 같은 줄에서 기존 메이드된 패들을 최소한으로 좌/우 밀어 공간을 확보
     function planHorizontalPackOnRow(baseBoard, row, targetCol, blockTiles, ignoreIds = new Set(), preferFixedAnchor = false) {
       if (row < 0 || row >= GRID_ROWS) return null;
       const len = blockTiles.length;
@@ -2562,11 +2760,9 @@
       };
     }
 
-    // 현재 줄에서 좌우로 공간을 먼저 만들고, 불가능할 때만 윗줄/아랫줄로만 이동
     function planLocalHorizontalOrAdjacentRowPlace(targetRow, targetCol, tilesToPlace, ignoreIds = new Set(), fRow = targetRow, preferFixedAnchor = false) {
       const clampedCol = Math.max(0, Math.min(GRID_COLS - tilesToPlace.length, targetCol));
 
-      // 1. 현재 줄에서 좌우 밀기 시도
       const sameRow = planHorizontalPackOnRow(state.board, targetRow, clampedCol, tilesToPlace, ignoreIds, preferFixedAnchor);
       if (sameRow) {
         return {
@@ -2579,7 +2775,6 @@
         };
       }
 
-      // 2. 현재 줄이 꽉 찼으면 바로 윗줄/아랫줄만 우선 시도
       const preferUpFirst = fRow < targetRow;
       const adjCandidates = preferUpFirst
         ? [targetRow - 1, targetRow + 1]
@@ -2600,7 +2795,6 @@
         }
       }
 
-      // 3. 위/아래 1줄도 모두 꽉 찬 경우에만 가장 가까운 다음 줄 탐색
       for (let dist = 2; dist < GRID_ROWS; dist++) {
         const pair = preferUpFirst ? [targetRow - dist, targetRow + dist] : [targetRow + dist, targetRow - dist];
         for (const altRow of pair) {
@@ -2726,7 +2920,6 @@
         }
       }
 
-      // 자석 스냅: 좌우로 호환되는 세트에 붙이기 (막혀 있으면 같은 줄 좌우를 밀거나 윗/아랫줄로 이동)
       let bestMagnet = null;
       let bestDist = Infinity;
       for (let r = 0; r < GRID_ROWS; r++) {
@@ -2744,7 +2937,6 @@
             const gEnd = c - 1;
             const combinedIgnore = new Set([...ignoreIds, ...gTiles.map((x) => x.id)]);
 
-            // 오른쪽 붙이기
             const rightCombined = [...gTiles, ...draggingTiles];
             if (canCombineTiles(rightCombined)) {
               const rightCol = gEnd + 1;
@@ -2774,7 +2966,6 @@
               }
             }
 
-            // 왼쪽 붙이기
             const leftCombined = [...draggingTiles, ...gTiles];
             if (canCombineTiles(leftCombined)) {
               const leftCol = gStart - len;
@@ -2826,7 +3017,6 @@
       const baseCol = Math.max(visMinCol, Math.min(visMaxCol, Math.round(fCol)));
       const baseRow = Math.max(visMinRow, Math.min(visMaxRow, Math.round(fRow)));
 
-      // 빈 자리이고 옆의 다른 세트와 충돌하지 않으면 즉시 배치
       if (!hoveringOccupied && isAreaFreeOnBoard(baseRow, baseCol, len, ignoreIds)) {
         const adj = checkAdjacencyCompatible(baseRow, baseCol);
         if (adj.compatible) {
@@ -2834,7 +3024,6 @@
         }
       }
 
-      // 자리가 없거나 옆 세트와 닿으면: 같은 줄 좌우를 밀어 공간 확보 -> 안 되면 윗줄/아랫줄로만 이동
       const targetRow = hoveringOccupied ? hoverRow : baseRow;
       const localPlan = planLocalHorizontalOrAdjacentRowPlace(targetRow, baseCol, draggingTiles, ignoreIds, fRow, false);
       if (localPlan) {
@@ -2869,7 +3058,7 @@
     function findRackDropTarget(clientX, clientY) {
       if (state.isSpectator) return null;
       const rackRect = woodRack.getBoundingClientRect();
-      if (clientX < rackRect.left - 18 || clientX > rackRect.right + 18 || clientY < rackRect.top + 4 || clientY > rackRect.bottom + 26) {
+      if (clientX < rackRect.left - 18 || clientX > rackRect.right + 18 || clientY < rackRect.top + 4 || clientY > rackRect.bottom + 28) {
         return null;
       }
       const slots = woodRack.querySelectorAll('.rack-slot');
@@ -2918,11 +3107,11 @@
         el.innerHTML = createClassicJokerSVG(tile.color, Math.round(Math.min(width, height) * 0.68));
       } else {
         const numSpan = document.createElement('span');
-        const ratio = tile.num >= 10 ? 0.62 : 0.74;
-        const fontSize = Math.max(12, Math.round(width * ratio));
+        const ratio = tile.num >= 10 ? 0.60 : 0.74;
+        const fontSize = Math.max(10, Math.round(width * ratio));
         numSpan.className = `rk-tile-num rk-color-${tile.color}`;
         numSpan.style.fontSize = `${fontSize}px`;
-        if (tile.num >= 10) numSpan.style.letterSpacing = '-0.07em';
+        if (tile.num >= 10) numSpan.style.letterSpacing = '-0.08em';
         numSpan.textContent = String(tile.num);
         el.appendChild(numSpan);
       }
@@ -2937,14 +3126,14 @@
       return el;
     }
 
-    // ==================== ORGANIC FULL-TABLE BOARD DIMENSIONS ====================
+    // ==================== AUTO-FIT BOARD DIMENSIONS ====================
     function computeBoardDimensions(lockScale = false) {
       const rect = boardViewport.getBoundingClientRect();
-      const isNarrow = window.innerWidth < 640;
-      const availW = Math.max(200, rect.width - (isNarrow ? 6 : 16));
-      const availH = Math.max(140, rect.height - (isNarrow ? 6 : 12));
+      const isCompact = layoutMode !== 'desktop';
+      const availW = Math.max(200, rect.width - (isCompact ? 4 : 14));
+      const availH = Math.max(120, rect.height - (isCompact ? 4 : 10));
       const aspect = 1.38;
-      const gapRatio = 0.24;
+      const gapRatio = isCompact ? 0.18 : 0.22;
 
       if (!lockScale) {
         let minC = GRID_COLS, maxC = -1, minR = GRID_ROWS, maxR = -1;
@@ -2963,20 +3152,20 @@
           }
         }
 
-        const targetTileW = isNarrow ? 30 : 48;
+        const targetTileW = isCompact ? 34 : 48;
         const targetTileH = Math.round(targetTileW * aspect);
-        const targetGap = Math.max(10, Math.round(targetTileH * gapRatio));
+        const targetGap = Math.max(8, Math.round(targetTileH * gapRatio));
 
-        const fitCols = Math.min(GRID_COLS, Math.max(isNarrow ? 11 : 16, Math.floor(availW / targetTileW)));
-        const fitRows = Math.min(GRID_ROWS, Math.max(6, Math.floor((availH + targetGap) / (targetTileH + targetGap))));
+        const fitCols = Math.min(GRID_COLS, Math.max(isCompact ? 10 : 14, Math.floor(availW / targetTileW)));
+        const fitRows = Math.min(GRID_ROWS, Math.max(isCompact ? 5 : 6, Math.floor((availH + targetGap) / (targetTileH + targetGap))));
 
         if (tileCount === 0) {
           state.viewCols = fitCols;
           state.viewRows = fitRows;
           state.viewColStart = Math.floor((GRID_COLS - state.viewCols) / 2);
-          state.viewRowStart = Math.max(0, GRID_ROWS - state.viewRows);
+          state.viewRowStart = Math.max(0, Math.floor((GRID_ROWS - state.viewRows) / 2));
         } else {
-          const padCol = 2;
+          const padCol = isCompact ? 1 : 2;
           const padRow = 1;
           const spanCols = Math.max(fitCols, (maxC - minC + 1) + padCol * 2);
           const spanRows = Math.max(fitRows, (maxR - minR + 1) + padRow * 2);
@@ -2988,7 +3177,10 @@
           let colStart = Math.round(centerC - state.viewCols / 2);
           colStart = Math.max(0, Math.min(GRID_COLS - state.viewCols, colStart));
 
-          let rowStart = Math.max(0, GRID_ROWS - state.viewRows);
+          const centerR = (minR + maxR) / 2;
+          let rowStart = Math.round(centerR - state.viewRows / 2);
+          rowStart = Math.max(0, Math.min(GRID_ROWS - state.viewRows, rowStart));
+
           if (minR < rowStart) rowStart = minR;
           if (maxR >= rowStart + state.viewRows) rowStart = Math.max(0, maxR - state.viewRows + 1);
           if (minC < colStart) colStart = minC;
@@ -3005,7 +3197,7 @@
       let cellW = Math.min(maxCellW, Math.floor(maxCellH / aspect));
       cellW = Math.max(12, Math.min(58, cellW));
       const cellH = Math.max(17, Math.min(maxCellH, Math.round(cellW * aspect)));
-      const rowGap = Math.max(10, Math.round(cellH * gapRatio));
+      const rowGap = Math.max(isCompact ? 6 : 10, Math.round(cellH * gapRatio));
 
       state.cellW = cellW;
       state.cellH = cellH;
@@ -3018,12 +3210,13 @@
 
     // ==================== RENDERING ====================
     function renderAll() {
+      updateLayoutMode();
       applySpectatorLayoutVisibility();
-      computeBoardDimensions(interact.isDragging);
       renderPlayersSidebar();
       renderPoolAndStatus();
-      renderBoard();
       renderRack();
+      computeBoardDimensions(interact.isDragging);
+      renderBoard();
       updateControls();
     }
 
@@ -3050,6 +3243,7 @@
         spectatorBottomBar.classList.remove('hidden');
         spectatorBottomBar.classList.add('flex');
         rightControlsAside.classList.add('hidden');
+        tableRoot.classList.add('spectator-active');
       } else {
         meldStatusBadge.classList.remove('hidden');
         spectatorModeBadge.classList.add('hidden');
@@ -3057,6 +3251,7 @@
         spectatorBottomBar.classList.add('hidden');
         spectatorBottomBar.classList.remove('flex');
         rightControlsAside.classList.remove('hidden');
+        tableRoot.classList.remove('spectator-active');
       }
     }
 
@@ -3065,11 +3260,13 @@
       if (state.players.length === 0) return;
 
       const ordered = state.players.map((p, idx) => ({ p, idx }));
-
       const circ = 163.36;
       const timerRatio = Math.max(0, state.timeLeft) / TURN_SECONDS;
       const dashOffset = circ * (1 - timerRatio);
       const ringColor = state.timeLeft <= 8 ? '#f43f5e' : state.timeLeft <= 15 ? '#facc15' : '#4ade80';
+
+      const isTopStrip = layoutMode === 'compact-portrait';
+      const isShortLandscape = layoutMode === 'compact-landscape';
 
       ordered.forEach(({ p, idx }) => {
         const isCurr = idx === state.currentPlayerIndex && state.phase === 'playing';
@@ -3080,7 +3277,6 @@
         const isAITakeover = Boolean(p.hasLeft || p.aiTakeover);
 
         const seat = document.createElement('div');
-        seat.className = `flex flex-col items-center gap-1 transition-transform ${state.isSpectator ? 'cursor-pointer hover:scale-105 active:scale-95' : ''}`;
         if (state.isSpectator) {
           seat.title = `${p.name}님의 패 보기`;
           seat.addEventListener('click', () => {
@@ -3090,28 +3286,69 @@
             renderRack();
           });
         }
-        seat.innerHTML = `
-          <div class="relative w-14 h-14 sm:w-[72px] sm:h-[72px] rounded-full p-[3px] avatar-ring ${isCurr ? 'active-turn' : ''} ${isSpectatorViewing ? 'ring-2 ring-sky-300 shadow-[0_0_16px_rgba(56,189,248,0.85)]' : ''}">
-            <div class="w-full h-full rounded-full bg-gradient-to-b ${av.bg} flex items-center justify-center text-2xl sm:text-3xl shadow-inner relative overflow-hidden">
-              <span class="${isCurr ? 'opacity-40' : ''}">${p.isAI ? av.emoji : (isAITakeover ? '🤖' : '🧑')}</span>
-              ${isCurr ? `<span id="activeAvatarTimer" class="absolute inset-0 flex items-center justify-center text-xl sm:text-2xl font-black text-white drop-shadow-[0_2px_4px_rgba(0,0,0,0.9)]">${Math.max(0, state.timeLeft)}</span>` : ''}
+
+        if (isTopStrip) {
+          // 모바일/태블릿 세로: 상단 가로 컴팩트 칩 형태
+          seat.className = `flex items-center gap-1.5 px-1.5 py-1 rounded-xl border backdrop-blur-sm transition ${
+            isCurr
+              ? 'bg-emerald-950/80 border-emerald-400 shadow-[0_0_12px_rgba(74,222,128,0.45)]'
+              : isSpectatorViewing
+                ? 'bg-sky-950/90 border-sky-400'
+                : 'bg-slate-950/65 border-blue-400/35'
+          } ${state.isSpectator ? 'cursor-pointer active:scale-95' : ''} min-w-0 flex-1 max-w-[140px] justify-center`;
+
+          seat.innerHTML = `
+            <div class="relative w-8 h-8 rounded-full p-[2px] avatar-ring shrink-0 ${isCurr ? 'active-turn' : ''}">
+              <div class="w-full h-full rounded-full bg-gradient-to-b ${av.bg} flex items-center justify-center text-sm shadow-inner relative overflow-hidden">
+                <span class="${isCurr ? 'opacity-35' : ''}">${p.isAI ? av.emoji : (isAITakeover ? '🤖' : '🧑')}</span>
+                ${isCurr ? `<span id="activeAvatarTimer" class="absolute inset-0 flex items-center justify-center text-xs font-black text-white drop-shadow">${Math.max(0, state.timeLeft)}</span>` : ''}
+              </div>
+              ${isCurr ? `
+                <svg class="absolute -inset-0.5 w-[calc(100%+4px)] h-[calc(100%+4px)] -rotate-90 pointer-events-none" viewBox="0 0 60 60">
+                  <circle cx="30" cy="30" r="26" fill="none" stroke="rgba(255,255,255,0.18)" stroke-width="5" />
+                  <circle id="activeAvatarRing" cx="30" cy="30" r="26" fill="none" stroke="${ringColor}" stroke-width="5" stroke-linecap="round" stroke-dasharray="${circ}" stroke-dashoffset="${dashOffset}" />
+                </svg>
+              ` : ''}
+              ${p.hasMelded ? '<span class="absolute -top-1 -right-1 w-3.5 h-3.5 rounded-full bg-amber-400 border border-white text-[8px] font-black text-slate-950 flex items-center justify-center shadow">★</span>' : ''}
             </div>
-            ${isCurr ? `
-              <svg class="absolute -inset-1 w-[calc(100%+8px)] h-[calc(100%+8px)] -rotate-90 pointer-events-none" viewBox="0 0 60 60">
-                <circle cx="30" cy="30" r="26" fill="none" stroke="rgba(255,255,255,0.18)" stroke-width="4" />
-                <circle id="activeAvatarRing" cx="30" cy="30" r="26" fill="none" stroke="${ringColor}" stroke-width="4" stroke-linecap="round" stroke-dasharray="${circ}" stroke-dashoffset="${dashOffset}" />
-              </svg>
-            ` : ''}
-            <span class="absolute -top-1 -left-1 px-1.5 h-5 rounded-full ${idx === 0 ? 'bg-amber-400 text-slate-950' : 'bg-slate-900/90 text-blue-100'} border border-white/70 text-[10px] font-black flex items-center justify-center shadow">${idx === 0 ? '1·선' : `${idx + 1}번`}</span>
-            ${p.hasMelded ? '<span class="absolute -top-1 -right-1 w-6 h-6 rounded-full bg-amber-400 border border-white text-xs font-black text-slate-950 flex items-center justify-center shadow" title="30점 첫 등록 완료">★</span>' : ''}
-            ${isSpectatorViewing ? '<span class="absolute -bottom-1 -left-1 px-1.5 rounded-full bg-sky-400 border border-white text-[9px] font-black text-slate-950 shadow">👀 열람</span>' : ''}
-            ${isAITakeover ? '<span class="absolute -bottom-1 -right-1 px-1 rounded bg-sky-600 text-[9px] font-black text-white shadow">🤖 대리</span>' : (!p.connected && !p.isAI ? '<span class="absolute -bottom-1 -right-1 px-1 rounded bg-rose-600 text-[9px] font-black text-white shadow">오프라인</span>' : '')}
-          </div>
-          <div class="px-2 py-0.5 rounded-lg ${isSpectatorViewing ? 'bg-sky-950/90 border-sky-400' : 'bg-slate-950/75 border-blue-400/35'} border text-xs sm:text-sm font-extrabold text-blue-50 flex items-center gap-1.5 max-w-full shadow">
-            <span class="truncate max-w-[48px] sm:max-w-[66px]">${escapeHtml(p.name)}</span>
-            <span class="text-amber-300 font-black text-sm sm:text-base">${count}</span>
-          </div>
-        `;
+            <div class="min-w-0 leading-tight">
+              <div class="flex items-center gap-0.5">
+                <span class="text-[9px] font-black ${idx === 0 ? 'text-amber-300' : 'text-blue-300/80'}">${idx === 0 ? '선' : idx + 1}</span>
+                <span class="text-[11px] font-extrabold text-white truncate max-w-[44px]">${escapeHtml(p.name)}</span>
+              </div>
+              <div class="text-[11px] font-black text-amber-300">${count}장${!p.connected && !p.isAI && !isAITakeover ? ' ⚠' : ''}</div>
+            </div>
+          `;
+        } else {
+          // 데스크톱 & 모바일 가로: 세로 아바타 (가로 모드 높이가 낮으면 축소)
+          const avatarSizeCls = isShortLandscape ? 'w-10 h-10 text-lg' : 'w-14 h-14 lg:w-[68px] lg:h-[68px] text-2xl lg:text-3xl';
+          const timerTextCls = isShortLandscape ? 'text-sm' : 'text-lg lg:text-2xl';
+          const badgePadCls = isShortLandscape ? 'px-1.5 py-0 text-[10px]' : 'px-2 py-0.5 text-xs lg:text-sm';
+
+          seat.className = `flex flex-col items-center gap-0.5 transition-transform ${state.isSpectator ? 'cursor-pointer hover:scale-105 active:scale-95' : ''}`;
+          seat.innerHTML = `
+            <div class="relative ${avatarSizeCls} rounded-full p-[3px] avatar-ring ${isCurr ? 'active-turn' : ''} ${isSpectatorViewing ? 'ring-2 ring-sky-300 shadow-[0_0_16px_rgba(56,189,248,0.85)]' : ''}">
+              <div class="w-full h-full rounded-full bg-gradient-to-b ${av.bg} flex items-center justify-center shadow-inner relative overflow-hidden">
+                <span class="${isCurr ? 'opacity-40' : ''}">${p.isAI ? av.emoji : (isAITakeover ? '🤖' : '🧑')}</span>
+                ${isCurr ? `<span id="activeAvatarTimer" class="absolute inset-0 flex items-center justify-center ${timerTextCls} font-black text-white drop-shadow-[0_2px_4px_rgba(0,0,0,0.9)]">${Math.max(0, state.timeLeft)}</span>` : ''}
+              </div>
+              ${isCurr ? `
+                <svg class="absolute -inset-1 w-[calc(100%+8px)] h-[calc(100%+8px)] -rotate-90 pointer-events-none" viewBox="0 0 60 60">
+                  <circle cx="30" cy="30" r="26" fill="none" stroke="rgba(255,255,255,0.18)" stroke-width="4" />
+                  <circle id="activeAvatarRing" cx="30" cy="30" r="26" fill="none" stroke="${ringColor}" stroke-width="4" stroke-linecap="round" stroke-dasharray="${circ}" stroke-dashoffset="${dashOffset}" />
+                </svg>
+              ` : ''}
+              <span class="absolute -top-1 -left-1 px-1 h-4 rounded-full ${idx === 0 ? 'bg-amber-400 text-slate-950' : 'bg-slate-900/90 text-blue-100'} border border-white/70 text-[9px] font-black flex items-center justify-center shadow">${idx === 0 ? '1·선' : `${idx + 1}번`}</span>
+              ${p.hasMelded ? '<span class="absolute -top-1 -right-1 w-5 h-5 rounded-full bg-amber-400 border border-white text-[10px] font-black text-slate-950 flex items-center justify-center shadow" title="30점 첫 등록 완료">★</span>' : ''}
+              ${isSpectatorViewing ? '<span class="absolute -bottom-1 -left-1 px-1 rounded-full bg-sky-400 border border-white text-[8px] font-black text-slate-950 shadow">👀 열람</span>' : ''}
+              ${isAITakeover ? '<span class="absolute -bottom-1 -right-1 px-1 rounded bg-sky-600 text-[8px] font-black text-white shadow">🤖 대리</span>' : (!p.connected && !p.isAI ? '<span class="absolute -bottom-1 -right-1 px-1 rounded bg-rose-600 text-[8px] font-black text-white shadow">오프라인</span>' : '')}
+            </div>
+            <div class="${badgePadCls} rounded-lg ${isSpectatorViewing ? 'bg-sky-950/90 border-sky-400' : 'bg-slate-950/75 border-blue-400/35'} border font-extrabold text-blue-50 flex items-center gap-1 max-w-full shadow">
+              <span class="truncate max-w-[44px] lg:max-w-[64px]">${escapeHtml(p.name)}</span>
+              <span class="text-amber-300 font-black">${count}</span>
+            </div>
+          `;
+        }
         playersBar.appendChild(seat);
       });
     }
@@ -3142,7 +3379,7 @@
       }
 
       if (state.spectatorCount > 0 && (state.phase === 'playing' || state.phase === 'gameover')) {
-        spectatorCountBadge.textContent = `👀 관전 ${state.spectatorCount}명`;
+        spectatorCountBadge.textContent = `👀 ${state.spectatorCount}`;
         spectatorCountBadge.classList.remove('hidden');
       } else {
         spectatorCountBadge.classList.add('hidden');
@@ -3157,7 +3394,7 @@
           const viewed = state.players[state.spectatorViewingIdx] || state.players[0];
           turnStatusText.innerHTML = `<span class="inline-block w-2 h-2 rounded-full bg-sky-400 animate-pulse"></span><span>관전 중 — ${escapeHtml(curr.name)}님의 차례</span>`;
           spectatorStatusInfo.textContent = viewed
-            ? `${viewed.name}님의 패 (${typeof viewed.tileCount === 'number' ? viewed.tileCount : 0}장) · 현재 차례: ${curr.name}`
+            ? `${viewed.name}님의 패 (${typeof viewed.tileCount === 'number' ? viewed.tileCount : 0}장) · 차례: ${curr.name}`
             : `${curr.name}님의 차례 (${Math.max(0, state.timeLeft)}초)`;
         } else if (isMyTurn()) {
           turnStatusText.innerHTML = `<span class="inline-block w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span><span>내 차례 — ${escapeHtml(evalRes ? evalRes.reason : '')}</span>`;
@@ -3191,21 +3428,21 @@
       if (!state.isSpectator) {
         if (me && me.hasMelded) {
           meldStatusBadge.textContent = '30점 등록 ✓';
-          meldStatusBadge.className = 'px-2.5 py-1 rounded-full bg-emerald-950/70 border border-emerald-400/60 text-emerald-200 text-[11px] font-bold backdrop-blur-sm';
+          meldStatusBadge.className = 'px-2 py-0.5 sm:px-2.5 sm:py-1 rounded-full bg-emerald-950/70 border border-emerald-400/60 text-emerald-200 text-[10px] sm:text-[11px] font-bold backdrop-blur-sm';
         } else {
           const pts = isMyTurn() && evalRes ? evalRes.meldPoints : 0;
           meldStatusBadge.textContent = pts >= 30 ? `첫 등록 가능 (${pts}점)` : `첫 등록: ${pts} / 30점`;
           meldStatusBadge.className = pts >= 30
-            ? 'px-2.5 py-1 rounded-full bg-emerald-950/75 border border-emerald-400 text-emerald-200 text-[11px] font-bold backdrop-blur-sm'
-            : 'px-2.5 py-1 rounded-full bg-slate-950/60 border border-amber-400/50 text-amber-200 text-[11px] font-bold backdrop-blur-sm';
+            ? 'px-2 py-0.5 sm:px-2.5 sm:py-1 rounded-full bg-emerald-950/75 border border-emerald-400 text-emerald-200 text-[10px] sm:text-[11px] font-bold backdrop-blur-sm'
+            : 'px-2 py-0.5 sm:px-2.5 sm:py-1 rounded-full bg-slate-950/60 border border-amber-400/50 text-amber-200 text-[10px] sm:text-[11px] font-bold backdrop-blur-sm';
         }
       }
 
       if (state.finalRoundTurnsLeft !== null && state.phase === 'playing') {
         finalRoundBadge.classList.remove('hidden');
         finalRoundBadge.textContent = state.finalRoundTurnsLeft === 1 && state.finalRoundTriggerName
-          ? `🔥 마지막 차례 (${state.finalRoundTriggerName}님 종료 시 정산)`
-          : `🔥 마지막 라운드 (${state.finalRoundTurnsLeft}턴 남음)`;
+          ? `🔥 마지막 (${state.finalRoundTriggerName}님 종료 시 정산)`
+          : `🔥 마지막 라운드 (${state.finalRoundTurnsLeft}턴)`;
       } else {
         finalRoundBadge.classList.add('hidden');
       }
@@ -3257,7 +3494,8 @@
 
           let extra = '';
           if (state.playedFromRackIds.has(tile.id)) extra += ' from-rack-this-turn';
-          if (state.recentAITileIds.has(tile.id)) extra += ' ai-highlight';
+          if (state.newlyHighlightedAIIds.has(tile.id)) extra += ' ai-highlight ai-placed-turn';
+          else if (state.recentAITileIds.has(tile.id)) extra += ' ai-placed-turn';
           if (justSnappedIds.has(tile.id)) extra += ' snap-pop';
 
           const el = buildTileElement(tile, tileW, tileH, extra);
@@ -3301,14 +3539,25 @@
 
       const rowSize = Math.floor(displayRack.length / 2);
 
-      const isNarrow = window.innerWidth < 640;
-      const splitOffset = (inGameChatOpen && chatDisplayMode === 'split' && window.innerWidth >= 768) ? 320 : 0;
-      const sideSpace = (state.isSpectator ? (isNarrow ? 94 : 134) : (isNarrow ? 164 : 230)) + splitOffset;
-      const availRackW = Math.max(180, window.innerWidth - sideSpace);
-      const maxTileH = Math.max(36, Math.min(72, Math.floor(window.innerHeight * 0.115)));
+      // 실제 랙 컨테이너 너비를 측정해 모바일·태블릿·데스크톱 모두 잘림 없이 자동 맞춤
+      const wrapRect = rackWrap.getBoundingClientRect();
+      const fallbackReserve = layoutMode === 'compact-portrait' ? (state.isSpectator ? 16 : 70)
+        : layoutMode === 'compact-landscape' ? (state.isSpectator ? 84 : 144)
+        : (state.isSpectator ? 120 : 210);
+      const availRackW = wrapRect.width > 80
+        ? wrapRect.width
+        : Math.max(180, window.innerWidth - fallbackReserve);
+
+      const rackPadX = layoutMode === 'desktop' ? 22 : 12;
+      const slotGapPx = 2;
+      const usableW = Math.max(140, availRackW - rackPadX - rowSize * slotGapPx);
+
+      const hRatio = layoutMode === 'compact-portrait' ? 0.086 : layoutMode === 'compact-landscape' ? 0.105 : 0.112;
+      const maxTileH = Math.max(30, Math.min(72, Math.floor(window.innerHeight * hRatio)));
       const maxTileWByH = Math.floor(maxTileH / 1.38);
-      const maxTileWByW = Math.floor((availRackW - rowSize * 2 - 16) / rowSize);
-      const tileW = Math.max(20, Math.min(54, maxTileWByW, maxTileWByH));
+      const maxTileWByW = Math.floor(usableW / rowSize);
+
+      const tileW = Math.max(16, Math.min(54, maxTileWByW, maxTileWByH));
       const tileH = Math.round(tileW * 1.38);
 
       for (let i = 0; i < displayRack.length; i++) {
@@ -3358,21 +3607,21 @@
       btnEndTurn.classList.remove('ready-confirm', 'invalid-state');
       if (!myTurn) {
         btnEndTurnSymbol.textContent = '…';
-        btnEndTurnSymbol.className = 'text-4xl sm:text-5xl font-black text-blue-200/60 leading-none mt-1';
+        btnEndTurnSymbol.className = 'font-black text-blue-200/60 leading-none mt-0.5';
         btnEndTurnLabel.textContent = '대기';
       } else if (evalRes && evalRes.playedCount === 0 && evalRes.allValid) {
         btnEndTurnSymbol.textContent = '+';
-        btnEndTurnSymbol.className = 'text-4xl sm:text-5xl font-normal text-amber-300 leading-none mt-1';
+        btnEndTurnSymbol.className = 'font-normal text-amber-300 leading-none mt-0.5';
         btnEndTurnLabel.textContent = state.poolCount > 0 ? '뽑기' : '패스';
       } else if (evalRes && evalRes.canConfirm) {
         btnEndTurn.classList.add('ready-confirm');
         btnEndTurnSymbol.textContent = '✓';
-        btnEndTurnSymbol.className = 'text-4xl sm:text-5xl font-black text-white leading-none mt-1';
+        btnEndTurnSymbol.className = 'font-black text-white leading-none mt-0.5';
         btnEndTurnLabel.textContent = '완료';
       } else {
         btnEndTurn.classList.add('invalid-state');
         btnEndTurnSymbol.textContent = '!';
-        btnEndTurnSymbol.className = 'text-4xl sm:text-5xl font-black text-white leading-none mt-1';
+        btnEndTurnSymbol.className = 'font-black text-white leading-none mt-0.5';
         btnEndTurnLabel.textContent = '확인';
       }
 
@@ -3571,7 +3820,7 @@
       interact.dragOriginY = e.clientY;
       interact.currX = e.clientX;
       interact.currY = e.clientY;
-      interact.dragLiftY = e.pointerType === 'touch' ? 28 : 8;
+      interact.dragLiftY = e.pointerType === 'touch' ? 36 : 8;
       interact.holdStart = performance.now();
       interact.isDragging = false;
       interact.snapTarget = null;
@@ -3601,7 +3850,7 @@
         if (canHoldExpand) {
           holdRingContainer.style.display = 'block';
           holdRingContainer.style.left = `${e.clientX}px`;
-          holdRingContainer.style.top = `${e.clientY - 24}px`;
+          holdRingContainer.style.top = `${e.clientY - 26}px`;
           holdRingCount.textContent = '1';
           holdRingLabel.textContent = '1개 선택됨 (누르면 뒤로 +1개)';
           holdRingArc.style.stroke = '#38bdf8';
@@ -3956,9 +4205,9 @@
 
       playHoldStage(2);
       playClack(true);
+      renderRack();
       computeBoardDimensions(false);
       renderBoard(animatedIds);
-      renderRack();
       syncBoardMoveToServer();
     }
 
@@ -3969,9 +4218,9 @@
       for (let i = 0; i < tiles.length; i++) state.board[target.row][target.col + i] = tiles[i];
       playClack(true);
       showToast('공간이 부족해 보드를 자동 정리하고 자리를 만들었습니다!', 'success');
+      renderRack();
       computeBoardDimensions(false);
       renderBoard(ids);
-      renderRack();
       syncBoardMoveToServer();
     }
 
@@ -4008,9 +4257,9 @@
       playHoldStage(2);
       playClack(true);
       showToast('중간 끼워넣기로 두 세트가 자동 분리되었습니다!', 'success');
+      renderRack();
       computeBoardDimensions(false);
       renderBoard(allIds);
-      renderRack();
       syncBoardMoveToServer();
     }
 
@@ -4060,9 +4309,9 @@
         } else if (snapTarget.pushedHorizontally) {
           showToast('옆의 패를 좌우로 밀어 공간을 만들고 배치했습니다!', 'success');
         }
+        renderRack();
         computeBoardDimensions(false);
         renderBoard(animatedIds);
-        renderRack();
         syncBoardMoveToServer();
         return;
       }
@@ -4077,9 +4326,9 @@
       for (let i = 0; i < tiles.length; i++) state.board[row][col + i] = tiles[i];
 
       playClack(isMagnet);
+      renderRack();
       computeBoardDimensions(false);
       renderBoard(ids);
-      renderRack();
       syncBoardMoveToServer();
     }
 
@@ -4151,9 +4400,9 @@
 
       playClack(false);
       if (fromBoard) {
+        renderRack();
         computeBoardDimensions(false);
         renderBoard();
-        renderRack();
         syncBoardMoveToServer();
       } else {
         renderRack();
@@ -4265,7 +4514,7 @@
       }
     }
 
-    function ensurePersistentChatVisibleForRoom(payload) {
+    function ensurePersistentChatVisibleForRoom(payload, prevPhase) {
       btnInGameChat.classList.remove('hidden');
       btnInGameChat.classList.add('flex');
       inGameChatRoomTag.textContent = state.code || '----';
@@ -4278,7 +4527,13 @@
         setActiveChatTab('room');
       }
 
-      if (!inGameChatUserMinimized) {
+      // 모바일·태블릿에서는 게임 시작 시 보드/랙이 가려지지 않도록 채팅창 자동 접기
+      if (state.phase === 'playing' && prevPhase !== 'playing' && window.innerWidth < 1024) {
+        closePersistentChat(false);
+        return;
+      }
+
+      if (!inGameChatUserMinimized && (state.phase === 'waiting' || window.innerWidth >= 1024)) {
         openPersistentChat(false);
       } else {
         updateInGameChatBadges();
@@ -4318,7 +4573,17 @@
       state.finalRoundTriggerName = payload.finalRoundTriggerName || null;
       state.board = payload.board || Array.from({ length: GRID_ROWS }, () => Array(GRID_COLS).fill(null));
       state.playedFromRackIds = new Set(payload.playedFromRackIds || []);
-      state.recentAITileIds = new Set(payload.recentAITileIds || []);
+
+      const nextAIIds = new Set(payload.recentAITileIds || []);
+      state.newlyHighlightedAIIds = new Set();
+      for (const id of nextAIIds) {
+        if (!state.prevRecentAITileIds.has(id)) {
+          state.newlyHighlightedAIIds.add(id);
+        }
+      }
+      state.prevRecentAITileIds = new Set(nextAIIds);
+      state.recentAITileIds = nextAIIds;
+
       state.hasBoardChanged = Boolean(payload.hasBoardChanged);
       state.evalState = payload.evalState || null;
       state.gameOverData = payload.gameOverData || null;
@@ -4363,7 +4628,7 @@
         gameOverModal.classList.add('hidden');
         waitingModal.classList.remove('hidden');
         renderWaitingRoom();
-        ensurePersistentChatVisibleForRoom(payload);
+        ensurePersistentChatVisibleForRoom(payload, prevPhase);
       } else if (state.phase === 'playing') {
         stopVictoryEffects();
         lastTimerTickAt = Date.now();
@@ -4372,14 +4637,14 @@
         gameMenuModal.classList.add('hidden');
         waitingModal.classList.add('hidden');
         gameOverModal.classList.add('hidden');
-        ensurePersistentChatVisibleForRoom(payload);
+        ensurePersistentChatVisibleForRoom(payload, prevPhase);
         renderAll();
       } else if (state.phase === 'gameover') {
         nicknameModal.classList.add('hidden');
         chatLobbyModal.classList.add('hidden');
         gameMenuModal.classList.add('hidden');
         waitingModal.classList.add('hidden');
-        ensurePersistentChatVisibleForRoom(payload);
+        ensurePersistentChatVisibleForRoom(payload, prevPhase);
         renderAll();
         renderGameOver(state.gameOverData);
       }
@@ -4457,7 +4722,7 @@
           const viewed = state.players[state.spectatorViewingIdx] || state.players[0];
           if (curr) {
             spectatorStatusInfo.textContent = viewed
-              ? `${viewed.name}님의 패 (${typeof viewed.tileCount === 'number' ? viewed.tileCount : 0}장) · 현재 차례: ${curr.name} (${Math.max(0, timeLeft)}초)`
+              ? `${viewed.name}님의 패 (${typeof viewed.tileCount === 'number' ? viewed.tileCount : 0}장) · 차례: ${curr.name} (${Math.max(0, timeLeft)}초)`
               : `${curr.name}님의 차례 (${Math.max(0, timeLeft)}초)`;
           }
         }
@@ -4696,6 +4961,8 @@
       state.spectatorViewingIdx = 0;
       state.spectatorCount = 0;
       state.spectators = [];
+      state.prevRecentAITileIds = new Set();
+      state.newlyHighlightedAIIds = new Set();
       showChatLobbyView();
     }
 
@@ -4831,16 +5098,23 @@
       if (interact.active) forceResetInteraction();
     });
 
-    window.addEventListener('resize', () => {
+    function handleViewportReflow() {
       if (interact.active) return;
-      computeBoardDimensions(false);
+      updateLayoutMode();
       if (state.phase === 'playing' || state.phase === 'gameover') {
-        renderBoard();
-        renderRack();
+        renderAll();
+      } else {
+        computeBoardDimensions(false);
       }
+    }
+
+    window.addEventListener('resize', handleViewportReflow);
+    window.addEventListener('orientationchange', () => {
+      setTimeout(handleViewportReflow, 120);
     });
 
     window.onload = () => {
+      updateLayoutMode();
       computeBoardDimensions(false);
     };
   })();
