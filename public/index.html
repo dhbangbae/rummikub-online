@@ -1155,6 +1155,8 @@
     // ==================== CONSTANTS ====================
     const COLORS = ['black', 'red', 'blue', 'orange'];
     const COLOR_ORDER = { black: 0, red: 1, blue: 2, orange: 3 };
+    const GROUP_COLORS = ['black', 'blue', 'orange', 'red'];
+    const GROUP_COLOR_ORDER = { black: 0, blue: 1, orange: 2, red: 3 };
     const GRID_COLS = 22;
     const GRID_ROWS = 8;
     const TURN_SECONDS = 40;
@@ -2326,7 +2328,7 @@
           found = false;
           const picked = [];
           const seen = new Set();
-          for (const color of COLORS) {
+          for (const color of GROUP_COLORS) {
             const m = tiles.find((t) => !t.isJoker && !used.has(t.id) && t.num === num && t.color === color && !seen.has(color));
             if (m) {
               seen.add(color);
@@ -2353,7 +2355,7 @@
     function compareByGroup(a, b) {
       if (a.isJoker !== b.isJoker) return a.isJoker ? 1 : -1;
       if (a.num !== b.num) return a.num - b.num;
-      if (a.color !== b.color) return COLOR_ORDER[a.color] - COLOR_ORDER[b.color];
+      if (a.color !== b.color) return GROUP_COLOR_ORDER[a.color] - GROUP_COLOR_ORDER[b.color];
       return a.id - b.id;
     }
 
@@ -3288,7 +3290,6 @@
         }
 
         if (isTopStrip) {
-          // 모바일/태블릿 세로: 상단 가로 컴팩트 칩 형태
           seat.className = `flex items-center gap-1.5 px-1.5 py-1 rounded-xl border backdrop-blur-sm transition ${
             isCurr
               ? 'bg-emerald-950/80 border-emerald-400 shadow-[0_0_12px_rgba(74,222,128,0.45)]'
@@ -3320,7 +3321,6 @@
             </div>
           `;
         } else {
-          // 데스크톱 & 모바일 가로: 세로 아바타 (가로 모드 높이가 낮으면 축소)
           const avatarSizeCls = isShortLandscape ? 'w-10 h-10 text-lg' : 'w-14 h-14 lg:w-[68px] lg:h-[68px] text-2xl lg:text-3xl';
           const timerTextCls = isShortLandscape ? 'text-sm' : 'text-lg lg:text-2xl';
           const badgePadCls = isShortLandscape ? 'px-1.5 py-0 text-[10px]' : 'px-2 py-0.5 text-xs lg:text-sm';
@@ -3539,7 +3539,6 @@
 
       const rowSize = Math.floor(displayRack.length / 2);
 
-      // 실제 랙 컨테이너 너비를 측정해 모바일·태블릿·데스크톱 모두 잘림 없이 자동 맞춤
       const wrapRect = rackWrap.getBoundingClientRect();
       const fallbackReserve = layoutMode === 'compact-portrait' ? (state.isSpectator ? 16 : 70)
         : layoutMode === 'compact-landscape' ? (state.isSpectator ? 84 : 144)
@@ -3735,7 +3734,6 @@
         socket.emit('game:dragPreview', { active: false });
       }
     }
-
     // ==================== STABLE POINTER INTERACTION ====================
     function clearLifted() {
       if (!lifted.active) return;
