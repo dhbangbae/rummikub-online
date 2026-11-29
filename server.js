@@ -477,7 +477,7 @@ function closeRoomCompletely(room, message = '방 개설자가 방을 종료했�
   }
 
   rooms.delete(code);
-  pushLobbySystemMessage(`게임방 [${code}]이 종료되었습니다.`);
+  pushLobbySystemMessage(`⛔ 게임방 [${code}]이 종료되었습니다.`);
   broadcastLobbyUpdate();
 }
 
@@ -926,6 +926,26 @@ function triggerGameOver(room, winner, subtitle, precomputed = null) {
     totalLoserPenalty: result.totalLoserPenalty,
     rows: result.rows,
   };
+
+  // 방 채팅창에 승리 안내 시스템 메시지 추가 및 전송
+  const gainText = result.totalLoserPenalty > 0 ? ` (+${result.totalLoserPenalty}점)` : '';
+  const winEntry = {
+    id: `rmsg-win-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    type: 'system',
+    senderName: '시스템',
+    sessionId: null,
+    text: `🏆 [${result.winner.name}]님이 게임에서 승리했습니다!${gainText}`,
+    timestamp: Date.now(),
+  };
+  if (!Array.isArray(room.messages)) room.messages = [];
+  room.messages.push(winEntry);
+  if (room.messages.length > 60) {
+    room.messages.splice(0, room.messages.length - 60);
+  }
+  io.to(room.code).emit('room:chatMessage', winEntry);
+
+  // 클럽 채팅창에도 경기 결과 알림
+  pushLobbySystemMessage(`🏆 게임방 [${room.code}] 경기 종료! [${result.winner.name}]님이 승리했습니다!${gainText}`);
 
   broadcastRoom(room);
 }
@@ -2069,7 +2089,6 @@ function buildAnimatedMoveSteps(startBoard, targetBoard, usedRackIds) {
       curPosById.set(id, { r: tgt.r, c: tgt.c, tile: cur.tile });
       actions.push({ type: 'moveBoard', tile: cur.tile, fromR: cur.r, fromC: cur.c, toR: tgt.r, toC: tgt.c });
     } else {
-      // 순환 이동일 경우 빈 셀을 임시 경유지로 활용해 순환 해제
       let emptyR = -1;
       let emptyC = -1;
       for (let r = 0; r < GRID_ROWS && emptyR === -1; r++) {
@@ -2394,6 +2413,7 @@ function cleanupRoomIfEmpty(code) {
       if (r && !hasAnyConnectedHuman(r)) {
         clearRoomTimers(r);
         rooms.delete(code);
+        pushLobbySystemMessage(`⛔ 게임방 [${code}]이 종료되었습니다.`);
         broadcastLobbyUpdate();
       }
     }, 1000 * 60 * 10);
@@ -2504,6 +2524,7 @@ io.on('connection', (socket) => {
     socket.data.roomCode = code;
     socket.data.sessionId = sid;
     socket.data.playerName = cleanName;
+    socket.join('lobby');
     socket.join(code);
 
     cb({ ok: true, code });
@@ -2554,6 +2575,7 @@ io.on('connection', (socket) => {
       socket.data.roomCode = cleanCode;
       socket.data.sessionId = sid;
       socket.data.playerName = cleanName;
+      socket.join('lobby');
       socket.join(cleanCode);
 
       if (room.phase === 'playing') {
@@ -2607,6 +2629,7 @@ io.on('connection', (socket) => {
       socket.data.roomCode = cleanCode;
       socket.data.sessionId = sid;
       socket.data.playerName = cleanName;
+      socket.join('lobby');
       socket.join(cleanCode);
 
       cb({ ok: true, code: cleanCode, isSpectator: true });
@@ -2639,6 +2662,7 @@ io.on('connection', (socket) => {
     socket.data.roomCode = cleanCode;
     socket.data.sessionId = sid;
     socket.data.playerName = cleanName;
+    socket.join('lobby');
     socket.join(cleanCode);
 
     cb({ ok: true, code: cleanCode, isSpectator: false });
@@ -2691,6 +2715,7 @@ io.on('connection', (socket) => {
 
     socket.data.roomCode = targetCode;
     socket.data.sessionId = sid;
+    socket.join('lobby');
     socket.join(targetCode);
 
     if (room.cleanupTimeout) {
@@ -2881,6 +2906,7 @@ io.on('connection', (socket) => {
       if (room.players.length === 0) {
         clearRoomTimers(room);
         rooms.delete(code);
+        pushLobbySystemMessage(`⛔ 게임방 [${code}]이 종료되었습니다.`);
         broadcastLobbyUpdate();
         return;
       }
@@ -2964,6 +2990,7 @@ io.on('connection', (socket) => {
         if (room.players.length === 0) {
           clearRoomTimers(room);
           rooms.delete(code);
+          pushLobbySystemMessage(`⛔ 게임방 [${code}]이 종료되었습니다.`);
           broadcastLobbyUpdate();
           return;
         }
