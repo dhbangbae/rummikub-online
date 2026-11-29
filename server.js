@@ -25,6 +25,7 @@ const GRID_COLS = 22;
 const GRID_ROWS = 8;
 const TURN_SECONDS = 40;
 const AI_NAMES = ['Congo', 'Daphne', 'Vera'];
+const JOKER_TYPE = 52;
 
 const rooms = new Map(); // code -> room
 const lobbyUsers = new Map(); // socket.id -> { sessionId, name, socketId }
@@ -332,8 +333,166 @@ function evaluateTurnState(room) {
   return { canConfirm: true, playedCount, allValid: true, meldPoints: 0, reason: '유효한 배치입니다! ✓ 를 누르세요.' };
 }
 
+function tileToType(tile) {
+  if (tile.isJoker) return JOKER_TYPE;
+  return COLOR_ORDER[tile.color] * 13 + (tile.num - 1);
+}
+
+function canMakeInitialMeld30(rackTiles) {
+  if (!rackTiles || rackTiles.length < 3) return false;
+
+  const opt = new Int8Array(53);
+  let maxPossiblePoints = 0;
+  for (const t of rackTiles) {
+    if (t.isJoker) {
+      opt[JOKER_TYPE]++;
+      maxPossiblePoints += 13;
+    } else {
+      opt[tileToType(t)]++;
+      maxPossiblePoints += t.num;
+    }
+  }
+  if (maxPossiblePoints < 30) return false;
+
+  const availJokers = opt[JOKER_TYPE];
+  const candMap = new Map();
+
+  function addCand(setObj) {
+    const key = setObj.kind === 'run'
+      ? `R:${setObj.colorIdx}:${setObj.start}:${setObj.types.join(',')}`
+      : `G:${setObj.num}:${[...setObj.types].sort((a, b) => a - b).join(',')}`;
+    if (!candMap.has(key)) candMap.set(key, setObj);
+  }
+
+  // 1. 그룹 후보 (크기 3~4, 비조커 >= 1, 조커 포함 가능)
+  for (let num = 1; num <= 13; num++) {
+    const colorTypes = [0, 1, 2, 3].map((c) => c * 13 + (num - 1));
+    const present = colorTypes.filter((tp) => opt[tp] > 0);
+    if (present.length === 0) continue;
+
+    for (const targetSize of [4, 3]) {
+      const minK = Math.max(1, targetSize - availJokers);
+      const maxK = Math.min(targetSize, present.length);
+      for (let k = minK; k <= maxK; k++) {
+        const combos = [];
+        const combine = (startIdx, chosen) => {
+          if (chosen.length === k) {
+            combos.push([...chosen]);
+            return;
+          }
+          for (let i = startIdx; i < present.length; i++) {
+            chosen.push(present[i]);
+            combine(i + 1, chosen);
+            chosen.pop();
+          }
+        };
+        combine(0, []);
+
+        const jNeed = targetSize - k;
+        for (const c of combos) {
+          const types = [...c];
+          for (let j = 0; j < jNeed; j++) types.push(JOKER_TYPE);
+          addCand({ kind: 'group', num, types, points: num * targetSize, jokers: jNeed });
+        }
+      }
+    }
+  }
+
+  // 2. 런 후보 (같은 색, 길이 3~6, 비조커 >= 1, 조커 대체 포함)
+  for (let colorIdx = 0; colorIdx < 4; colorIdx++) {
+    for (let len = 3; len <= 6; len++) {
+      for (let start = 1; start <= 13 - len + 1; start++) {
+        const types = [];
+        let jokersNeeded = 0;
+        let pts = 0;
+        let nonJokers = 0;
+        for (let k = 0; k < len; k++) {
+          const nVal = start + k;
+          const tp = colorIdx * 13 + (nVal - 1);
+          pts += nVal;
+          if (opt[tp] > 0) {
+            types.push(tp);
+            nonJokers++;
+          } else {
+            jokersNeeded++;
+            types.push(JOKER_TYPE);
+          }
+        }
+        if (nonJokers >= 1 && jokersNeeded <= availJokers) {
+          addCand({ kind: 'run', colorIdx, start, len, types, points: pts, jokers: jokersNeeded });
+
+          if (jokersNeeded < availJokers && nonJokers >= 2) {
+            for (let i = 0; i < len; i++) {
+              if (types[i] === JOKER_TYPE) continue;
+              const sub1 = [...types];
+              sub1[i] = JOKER_TYPE;
+              addCand({ kind: 'run', colorIdx, start, len, types: sub1, points: pts, jokers: jokersNeeded + 1 });
+
+              if (jokersNeeded + 1 < availJokers && nonJokers >= 3) {
+                for (let j = i + 1; j < len; j++) {
+                  if (types[j] === JOKER_TYPE) continue;
+                  const sub2 = [...sub1];
+                  sub2[j] = JOKER_TYPE;
+                  addCand({ kind: 'run', colorIdx, start, len, types: sub2, points: pts, jokers: jokersNeeded + 2 });
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  const candidates = Array.from(candMap.values());
+  if (candidates.length === 0) return false;
+
+  candidates.sort((a, b) => {
+    if (a.points !== b.points) return b.points - a.points;
+    return a.jokers - b.jokers;
+  });
+
+  if (candidates[0].points >= 30) return true;
+
+  const deadline = Date.now() + 120;
+
+  function canUse(set) {
+    let jNeed = 0;
+    for (const tp of set.types) {
+      if (tp === JOKER_TYPE) jNeed++;
+      else if (opt[tp] <= 0) return false;
+    }
+    return opt[JOKER_TYPE] >= jNeed;
+  }
+
+  function applySet(set, delta) {
+    for (const tp of set.types) opt[tp] += delta;
+  }
+
+  function dfs(idx, curPoints) {
+    if (curPoints >= 30) return true;
+    if (idx >= candidates.length || Date.now() > deadline) return false;
+
+    for (let i = idx; i < candidates.length; i++) {
+      if (Date.now() > deadline) return false;
+      const s = candidates[i];
+      if (!canUse(s)) continue;
+      applySet(s, -1);
+      const found = dfs(i, curPoints + s.points);
+      applySet(s, 1);
+      if (found) return true;
+    }
+    return false;
+  }
+
+  return dfs(0, 0);
+}
+
 function calcRackPenalty(player) {
-  return getRackTiles(player).reduce((acc, t) => acc + (t.isJoker ? 30 : t.num), 0);
+  const tiles = getRackTiles(player);
+  if (!player.hasMelded) {
+    return canMakeInitialMeld30(tiles) ? 200 : 100;
+  }
+  return tiles.reduce((acc, t) => acc + (t.isJoker ? 50 : t.num), 0);
 }
 
 // ==================== INITIAL RACK SORT ====================
@@ -955,13 +1114,6 @@ function triggerGameOver(room, winner, subtitle, precomputed = null) {
 // 2. 메이드된 패 보관 후 한방 투하 (초중반 잠복 -> 다량 투하 또는 승리 피니시)
 // 3. MRV 기반 다중 재조합 + 기존 바닥 좌표 고정 배치 + 사석 우선 제거
 // 4. 사람처럼 바닥 패 이동 및 손패를 1타일씩 시각적으로 천천히 배치
-const JOKER_TYPE = 52;
-
-function tileToType(tile) {
-  if (tile.isJoker) return JOKER_TYPE;
-  return COLOR_ORDER[tile.color] * 13 + (tile.num - 1);
-}
-
 function isAreaFreeWithGap(board, row, col, len) {
   if (row < 0 || row >= GRID_ROWS || col < 0 || col + len > GRID_COLS) return false;
   if (col > 0 && board[row][col - 1]) return false;
