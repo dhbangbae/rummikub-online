@@ -934,6 +934,7 @@ function triggerGameOver(room, winner, subtitle, precomputed = null) {
 // 1. 조커패 최대한 보존 (즉시 승리/비상 상황 외 손패 조커 차단, 바닥 조커 스틸 우선)
 // 2. 메이드된 패 보관 후 한방 투하 (초중반 잠복 -> 다량 투하 또는 승리 피니시)
 // 3. MRV 기반 다중 재조합 + 기존 바닥 좌표 고정 배치 + 사석 우선 제거
+// 4. 사람처럼 바닥 패 이동 및 손패를 1타일씩 시각적으로 천천히 배치
 const JOKER_TYPE = 52;
 
 function tileToType(tile) {
@@ -1014,7 +1015,6 @@ function placeConcreteSetsPreservingBoard(boardGroups, concreteSets) {
   for (const cs of concreteSets) {
     const csIdSet = new Set(cs.map((t) => t.id));
 
-    // 1. 완전 동일 그룹 매칭
     const exactMatch = origEntries.find(
       (oe) => !oe.used && oe.tiles.length === cs.length && oe.tiles.every((t) => csIdSet.has(t.id))
     );
@@ -1024,7 +1024,6 @@ function placeConcreteSetsPreservingBoard(boardGroups, concreteSets) {
       continue;
     }
 
-    // 2. 기존 그룹 확장 / 조커 스왑 매칭
     let bestMatch = null;
     let bestOverlap = 0;
     for (const oe of origEntries) {
@@ -1048,7 +1047,6 @@ function placeConcreteSetsPreservingBoard(boardGroups, concreteSets) {
     }
   }
 
-  // Tier 1: 기존 위치 그대로 고정 배치
   for (const item of tier1Exact) {
     if (isAreaFreeWithGap(newBoard, item.row, item.col, item.tiles.length)) {
       for (let i = 0; i < item.tiles.length; i++) {
@@ -1059,7 +1057,6 @@ function placeConcreteSetsPreservingBoard(boardGroups, concreteSets) {
     }
   }
 
-  // Tier 2: 기존 그룹을 원래 위치에서 좌/우 확장 배치 (주변 간격 여유 있을 때만)
   for (const item of tier2Extended) {
     const { tiles, orig } = item;
     const csIdSet = new Set(tiles.map((t) => t.id));
@@ -1092,11 +1089,9 @@ function placeConcreteSetsPreservingBoard(boardGroups, concreteSets) {
     }
   }
 
-  // Tier 3: 새로 생성되거나 제자리 확장이 막힌 세트만 빈 공간에 배치
   for (const tiles of tier3New) {
     const spot = findEmptySpotOnBoard(newBoard, tiles.length);
     if (!spot) {
-      // 보드가 너무 꽉 차서 도저히 빈 자리가 없을 때만 최후의 수단으로 전체 재정렬
       return packGroupsCleanlyOnBoard(concreteSets);
     }
     for (let i = 0; i < tiles.length; i++) {
@@ -1180,7 +1175,6 @@ function generateSetsContainingType(t, avail, allowJokerSub = false) {
     if (c !== colorIdx) otherColors.push(c * 13 + (num - 1));
   }
 
-  // 4-tile group
   {
     const slots = [t, ...otherColors];
     const types = [];
@@ -1197,7 +1191,6 @@ function generateSetsContainingType(t, avail, allowJokerSub = false) {
     }
   }
 
-  // 3-tile groups
   const pairs = [
     [otherColors[0], otherColors[1]],
     [otherColors[0], otherColors[2]],
@@ -1223,7 +1216,6 @@ function generateSetsContainingType(t, avail, allowJokerSub = false) {
     }
   }
 
-  // Runs of length 3..6
   for (let len = 3; len <= 6; len++) {
     const minStart = Math.max(1, num - len + 1);
     const maxStart = Math.min(13 - len + 1, num);
@@ -1563,7 +1555,6 @@ function solveFastBaseline(boardGroups, rackTiles, allowRackJoker) {
     opt[tileToType(t)]++;
   }
 
-  // 바닥 조커 교체(스틸) 시도
   let stolenBoardJokers = 0;
   const swapHistory = new Map();
   for (let i = 0; i < boardMetas.length; i++) {
@@ -2032,6 +2023,126 @@ function solveRecombinationPro(boardGroups, rackTiles, allowRackJoker) {
   return candidates[0];
 }
 
+function buildAnimatedMoveSteps(startBoard, targetBoard, usedRackIds) {
+  const simBoard = cloneBoard(startBoard);
+  const actions = [];
+
+  const curPosById = new Map();
+  for (let r = 0; r < GRID_ROWS; r++) {
+    for (let c = 0; c < GRID_COLS; c++) {
+      const t = simBoard[r][c];
+      if (t) curPosById.set(t.id, { r, c, tile: t });
+    }
+  }
+
+  const targetBoardPosById = new Map();
+  const rackPlacements = [];
+  for (let r = 0; r < GRID_ROWS; r++) {
+    for (let c = 0; c < GRID_COLS; c++) {
+      const t = targetBoard[r][c];
+      if (!t) continue;
+      if (usedRackIds.has(t.id)) {
+        rackPlacements.push({ r, c, tile: t });
+      } else {
+        targetBoardPosById.set(t.id, { r, c, tile: t });
+      }
+    }
+  }
+
+  // 1. 기존 보드 타일 중 위치가 바뀌어야 하는 타일들을 충돌 없이 한 개씩 이동
+  const maxSafety = Math.max(10, targetBoardPosById.size * 3);
+  for (let iter = 0; iter < maxSafety; iter++) {
+    const misplaced = [];
+    for (const [id, cur] of curPosById.entries()) {
+      const tgt = targetBoardPosById.get(id);
+      if (tgt && (cur.r !== tgt.r || cur.c !== tgt.c)) {
+        misplaced.push({ id, cur, tgt });
+      }
+    }
+    if (misplaced.length === 0) break;
+
+    const freeMove = misplaced.find((m) => !simBoard[m.tgt.r][m.tgt.c]);
+    if (freeMove) {
+      const { id, cur, tgt } = freeMove;
+      simBoard[cur.r][cur.c] = null;
+      simBoard[tgt.r][tgt.c] = cur.tile;
+      curPosById.set(id, { r: tgt.r, c: tgt.c, tile: cur.tile });
+      actions.push({ type: 'moveBoard', tile: cur.tile, fromR: cur.r, fromC: cur.c, toR: tgt.r, toC: tgt.c });
+    } else {
+      // 순환 이동일 경우 빈 셀을 임시 경유지로 활용해 순환 해제
+      let emptyR = -1;
+      let emptyC = -1;
+      for (let r = 0; r < GRID_ROWS && emptyR === -1; r++) {
+        for (let c = 0; c < GRID_COLS; c++) {
+          if (!simBoard[r][c]) {
+            emptyR = r;
+            emptyC = c;
+            break;
+          }
+        }
+      }
+      if (emptyR === -1) break;
+      const m = misplaced[0];
+      simBoard[m.cur.r][m.cur.c] = null;
+      simBoard[emptyR][emptyC] = m.cur.tile;
+      curPosById.set(m.id, { r: emptyR, c: emptyC, tile: m.cur.tile });
+      actions.push({ type: 'moveBoard', tile: m.cur.tile, fromR: m.cur.r, fromC: m.cur.c, toR: emptyR, toC: emptyC });
+    }
+  }
+
+  // 2. 손패에서 내는 타일들을 위->아래, 왼쪽->오른쪽 순으로 하나씩 배치
+  rackPlacements.sort((a, b) => (a.r !== b.r ? a.r - b.r : a.c - b.c));
+  for (const p of rackPlacements) {
+    actions.push({ type: 'placeRack', tile: p.tile, toR: p.r, toC: p.c });
+  }
+
+  return actions;
+}
+
+function animateAIMoveToTarget(room, ai, targetBoard, usedRackIds, onComplete) {
+  if (room.timerInterval) {
+    clearInterval(room.timerInterval);
+    room.timerInterval = null;
+  }
+
+  const actions = buildAnimatedMoveSteps(room.board, targetBoard, usedRackIds);
+  const totalSteps = actions.length;
+  const stepDelay = totalSteps <= 4 ? 620 : totalSteps <= 8 ? 500 : 400;
+  const startDelay = 250;
+  const endPause = 850;
+
+  const highlightedIds = new Set();
+  room.aiStepTimeouts = [];
+
+  actions.forEach((act, idx) => {
+    const tId = setTimeout(() => {
+      if (room.phase !== 'playing' || room.players[room.currentPlayerIndex] !== ai) return;
+
+      if (act.type === 'moveBoard') {
+        room.board[act.fromR][act.fromC] = null;
+        room.board[act.toR][act.toC] = act.tile;
+      } else if (act.type === 'placeRack') {
+        room.board[act.toR][act.toC] = act.tile;
+        ai.rack = ai.rack.map((t) => (t && t.id === act.tile.id ? null : t));
+      }
+
+      highlightedIds.add(act.tile.id);
+      room.recentAITileIds = new Set(highlightedIds);
+      broadcastRoom(room);
+    }, startDelay + idx * stepDelay);
+    room.aiStepTimeouts.push(tId);
+  });
+
+  const finishId = setTimeout(() => {
+    room.aiStepTimeouts = [];
+    if (room.phase !== 'playing' || room.players[room.currentPlayerIndex] !== ai) return;
+    room.board = targetBoard;
+    ai.rack = ai.rack.map((t) => (t && usedRackIds.has(t.id) ? null : t));
+    onComplete();
+  }, startDelay + totalSteps * stepDelay + endPause);
+  room.aiStepTimeouts.push(finishId);
+}
+
 function getOpponentThreatInfo(room, ai) {
   let minOpponentTiles = Infinity;
   let anyOpponentMelded = false;
@@ -2090,7 +2201,7 @@ function executeAITurn(room) {
 
       if (shouldPlayMeld) {
         const simBoard = cloneBoard(room.board);
-        const steps = [];
+        const placedIds = new Set();
         let ok = true;
 
         for (const tiles of meld.sets) {
@@ -2101,44 +2212,26 @@ function executeAITurn(room) {
           }
           for (let i = 0; i < tiles.length; i++) {
             simBoard[spot.row][spot.col + i] = tiles[i];
+            placedIds.add(tiles[i].id);
           }
-          steps.push({ row: spot.row, col: spot.col, tiles });
         }
 
-        if (ok && steps.length > 0) {
-          if (room.timerInterval) {
-            clearInterval(room.timerInterval);
-            room.timerInterval = null;
-          }
-          ai.holdTurns = 0;
-          room.aiStepTimeouts = [];
-          steps.forEach((step, idx) => {
-            const tId = setTimeout(() => {
-              if (room.phase !== 'playing' || room.players[room.currentPlayerIndex] !== ai) return;
-              const stepIds = new Set();
-              for (let i = 0; i < step.tiles.length; i++) {
-                room.board[step.row][step.col + i] = step.tiles[i];
-                stepIds.add(step.tiles[i].id);
+        if (ok && placedIds.size > 0) {
+          const nextRack = ai.rack.map((t) => (t && placedIds.has(t.id) ? null : t));
+          const verified = verifyBoardAndRackMove(room, ai, simBoard, nextRack);
+          if (verified) {
+            ai.holdTurns = 0;
+            animateAIMoveToTarget(room, ai, verified.board, placedIds, () => {
+              ai.hasMelded = true;
+              room.consecutivePasses = 0;
+              if (getRackTiles(ai).length === 0) {
+                triggerGameOver(room, ai, `${actorLabel} 승리!`);
+                return;
               }
-              ai.rack = ai.rack.map((t) => (t && stepIds.has(t.id) ? null : t));
-              room.recentAITileIds = stepIds;
-              broadcastRoom(room);
-            }, idx * 500);
-            room.aiStepTimeouts.push(tId);
-          });
-
-          const finishId = setTimeout(() => {
-            if (room.phase !== 'playing' || room.players[room.currentPlayerIndex] !== ai) return;
-            ai.hasMelded = true;
-            room.consecutivePasses = 0;
-            if (getRackTiles(ai).length === 0) {
-              triggerGameOver(room, ai, `${actorLabel} 승리!`);
-              return;
-            }
-            advanceToNextPlayer(room, { msg: `${actorLabel}님이 ${meld.points}점으로 첫 등록했습니다! 🧠`, tone: 'success' });
-          }, steps.length * 500 + 250);
-          room.aiStepTimeouts.push(finishId);
-          return;
+              advanceToNextPlayer(room, { msg: `${actorLabel}님이 ${meld.points}점으로 첫 등록했습니다! 🧠`, tone: 'success' });
+            });
+            return;
+          }
         }
       }
     }
@@ -2182,30 +2275,21 @@ function executeAITurn(room) {
         const nextRack = ai.rack.map((t) => (t && solved.usedRackIds.has(t.id) ? null : t));
         const verified = verifyBoardAndRackMove(room, ai, solved.nextBoard, nextRack);
         if (verified) {
-          if (room.timerInterval) {
-            clearInterval(room.timerInterval);
-            room.timerInterval = null;
-          }
           ai.holdTurns = 0;
-          room.board = verified.board;
-          ai.rack = verified.rack;
-          room.recentAITileIds = new Set(solved.usedRackIds);
-          room.consecutivePasses = 0;
-          broadcastRoom(room);
-
           const count = solved.usedRackIds.size;
-          const finishId = setTimeout(() => {
-            if (room.phase !== 'playing' || room.players[room.currentPlayerIndex] !== ai) return;
+          const recombined = solved.recombined;
+
+          animateAIMoveToTarget(room, ai, verified.board, solved.usedRackIds, () => {
+            room.consecutivePasses = 0;
             if (getRackTiles(ai).length === 0) {
               triggerGameOver(room, ai, `${actorLabel} 승리!`);
               return;
             }
-            const msg = solved.recombined
+            const msg = recombined
               ? `${actorLabel}님이 바닥 패를 재조합해 타일 ${count}개를 내려놓았습니다! 🧠`
               : `${actorLabel}님이 타일 ${count}개를 내려놓았습니다.`;
             advanceToNextPlayer(room, { msg, tone: 'info' });
-          }, 600);
-          room.aiStepTimeouts = [finishId];
+          });
           return;
         }
       } else {
@@ -2614,7 +2698,8 @@ io.on('connection', (socket) => {
       room.cleanupTimeout = null;
     }
 
-    if (room.phase === 'playing' && !room.timerInterval) {
+    const aiStepping = Array.isArray(room.aiStepTimeouts) && room.aiStepTimeouts.length > 0;
+    if (room.phase === 'playing' && !room.timerInterval && !aiStepping) {
       startTurn(room);
     } else if (room.phase === 'playing' && room.turnDeadline) {
       room.timeLeft = Math.max(0, Math.ceil((room.turnDeadline - Date.now()) / 1000));
