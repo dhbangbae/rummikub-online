@@ -173,10 +173,48 @@
       min-width: 0;
       min-height: 0;
       position: relative;
-      display: flex;
-      align-items: center;
-      justify-content: center;
       overflow: hidden;
+    }
+
+    #boardScroll {
+      width: 100%;
+      height: 100%;
+      overflow: auto;
+      -webkit-overflow-scrolling: touch;
+      overscroll-behavior: contain;
+      touch-action: pan-x pan-y;
+      display: flex;
+      padding: 8px;
+    }
+
+    #boardScroll::-webkit-scrollbar {
+      width: 5px;
+      height: 5px;
+    }
+
+    #boardScroll::-webkit-scrollbar-thumb {
+      background: rgba(147, 197, 253, 0.28);
+      border-radius: 999px;
+    }
+
+    #boardScroll::-webkit-scrollbar-corner {
+      background: transparent;
+    }
+
+    #boardGridWrap {
+      position: relative;
+      margin: auto;
+      flex-shrink: 0;
+      touch-action: pan-x pan-y;
+    }
+
+    #boardGrid {
+      touch-action: pan-x pan-y;
+    }
+
+    #boardGrid.board-pan-only .rk-tile {
+      touch-action: pan-x pan-y;
+      cursor: grab;
     }
 
     #rackWrap {
@@ -234,6 +272,10 @@
       gap: 4px;
     }
 
+    body.layout-compact-portrait #boardScroll {
+      padding: 6px;
+    }
+
     body.layout-compact-portrait #rightControlsAside {
       width: 54px;
       gap: 5px;
@@ -280,6 +322,10 @@
       padding: 1px 0;
     }
 
+    body.layout-compact-landscape #boardScroll {
+      padding: 4px;
+    }
+
     body.layout-compact-landscape #rightControlsAside {
       width: 58px;
       gap: 6px;
@@ -304,7 +350,7 @@
       margin-top: 0;
     }
 
-    #boardViewport, #boardGrid, #woodRack {
+    #woodRack {
       touch-action: none;
     }
 
@@ -830,9 +876,19 @@
 
     <!-- BOARD VIEWPORT -->
     <main id="boardViewport">
-      <div id="boardGrid" class="relative rounded-xl"></div>
-      <div id="magnetGhost" class="magnet-ghost" style="display:none;"></div>
-      <div id="remoteDragGhost" class="remote-drag-ghost"></div>
+      <div id="boardScroll">
+        <div id="boardGridWrap">
+          <div id="boardGrid" class="relative rounded-xl"></div>
+          <div id="magnetGhost" class="magnet-ghost" style="display:none;"></div>
+          <div id="remoteDragGhost" class="remote-drag-ghost"></div>
+        </div>
+      </div>
+
+      <!-- Board Zoom / Fit View Toggle (Mobile & Overflowing Boards) -->
+      <button id="btnBoardZoomMode" type="button"
+        class="hidden absolute top-1.5 right-1.5 z-30 px-2.5 py-1 rounded-full bg-slate-950/75 border border-sky-400/55 text-sky-100 text-[10px] sm:text-xs font-extrabold shadow-lg backdrop-blur-sm hover:brightness-110 active:scale-95 transition">
+        🔍 전체보기
+      </button>
 
       <!-- Floating Selected-Tiles Banner -->
       <div id="liftedBanner" class="hidden absolute top-1 left-1/2 -translate-x-1/2 z-30 flex items-center gap-2 bg-amber-400 text-slate-950 font-extrabold text-[11px] sm:text-xs px-3 py-1 rounded-full shadow-lg border border-white whitespace-nowrap">
@@ -1484,6 +1540,7 @@
     let resyncInFlight = false;
     let endTurnInFlight = false;
     let layoutMode = 'desktop';
+    let dragAutoScrollRaf = null;
 
     let inGameChatOpen = false;
     let inGameChatUserMinimized = false;
@@ -1521,6 +1578,7 @@
       hasBoardChanged: false,
       evalState: null,
       gameOverData: null,
+      boardZoomMode: 'pan', // 'pan' (확대·손가락 이동) | 'fit' (한눈에 전체보기)
       viewColStart: 0,
       viewRowStart: 0,
       viewCols: 22,
@@ -1561,7 +1619,10 @@
     // ==================== DOM REFS ====================
     const tableRoot = document.getElementById('tableRoot');
     const boardViewport = document.getElementById('boardViewport');
+    const boardScroll = document.getElementById('boardScroll');
+    const boardGridWrap = document.getElementById('boardGridWrap');
     const boardGrid = document.getElementById('boardGrid');
+    const btnBoardZoomMode = document.getElementById('btnBoardZoomMode');
     const magnetGhost = document.getElementById('magnetGhost');
     const remoteDragGhost = document.getElementById('remoteDragGhost');
     const rackWrap = document.getElementById('rackWrap');
@@ -1927,6 +1988,7 @@
       roomCodeBadgeWrap.classList.add('hidden');
       roomCodeBadgeWrap.classList.remove('flex');
       finalRoundBadge.classList.add('hidden');
+      btnBoardZoomMode.classList.add('hidden');
       hideInGameChatPeek();
 
       waitingModal.classList.add('hidden');
@@ -3131,86 +3193,182 @@
       return el;
     }
 
-    // ==================== AUTO-FIT BOARD DIMENSIONS ====================
+    // ==================== BOARD DIMENSIONS & SCROLL/ZOOM ====================
+    function centerBoardScroll() {
+      if (!boardScroll) return;
+      boardScroll.scrollLeft = Math.max(0, (boardScroll.scrollWidth - boardScroll.clientWidth) / 2);
+      boardScroll.scrollTop = Math.max(0, (boardScroll.scrollHeight - boardScroll.clientHeight) / 2);
+    }
+
+    function scrollBoardToOccupiedTiles(targetIds) {
+      if (!boardScroll || !targetIds || targetIds.size === 0) return;
+      let minR = GRID_ROWS, maxR = -1, minC = GRID_COLS, maxC = -1;
+      for (let r = 0; r < GRID_ROWS; r++) {
+        for (let c = 0; c < GRID_COLS; c++) {
+          const t = state.board[r]?.[c];
+          if (t && targetIds.has(t.id)) {
+            if (r < minR) minR = r;
+            if (r > maxR) maxR = r;
+            if (c < minC) minC = c;
+            if (c > maxC) maxC = c;
+          }
+        }
+      }
+      if (maxC === -1) return;
+
+      const pad = 12;
+      const targetLeft = (minC - state.viewColStart) * state.cellW;
+      const targetRight = (maxC - state.viewColStart + 1) * state.cellW;
+      const targetTop = (minR - state.viewRowStart) * state.rowStep;
+      const targetBottom = (maxR - state.viewRowStart) * state.rowStep + state.cellH;
+
+      const curLeft = boardScroll.scrollLeft;
+      const curRight = curLeft + boardScroll.clientWidth - 16;
+      const curTop = boardScroll.scrollTop;
+      const curBottom = curTop + boardScroll.clientHeight - 16;
+
+      let nextLeft = curLeft;
+      let nextTop = curTop;
+      if (targetLeft < curLeft || targetRight > curRight) {
+        nextLeft = Math.max(0, (targetLeft + targetRight) / 2 - boardScroll.clientWidth / 2);
+      }
+      if (targetTop < curTop || targetBottom > curBottom) {
+        nextTop = Math.max(0, (targetTop + targetBottom) / 2 - boardScroll.clientHeight / 2);
+      }
+      if (nextLeft !== curLeft || nextTop !== curTop) {
+        boardScroll.scrollTo({ left: nextLeft - pad, top: nextTop - pad, behavior: 'smooth' });
+      }
+    }
+
+    function updateBoardZoomButton() {
+      if (!btnBoardZoomMode) return;
+      if (state.phase !== 'playing' && state.phase !== 'gameover') {
+        btnBoardZoomMode.classList.add('hidden');
+        return;
+      }
+      const isOverflowing = boardScroll && (
+        boardScroll.scrollWidth > boardScroll.clientWidth + 6 ||
+        boardScroll.scrollHeight > boardScroll.clientHeight + 6
+      );
+      if (state.boardZoomMode === 'fit') {
+        btnBoardZoomMode.textContent = '🔎 확대보기';
+        btnBoardZoomMode.classList.remove('hidden');
+      } else if (isOverflowing || layoutMode !== 'desktop') {
+        btnBoardZoomMode.textContent = '🔍 전체보기';
+        btnBoardZoomMode.classList.toggle('hidden', !isOverflowing);
+      } else {
+        btnBoardZoomMode.classList.add('hidden');
+      }
+    }
+
     function computeBoardDimensions(lockScale = false) {
-      const rect = boardViewport.getBoundingClientRect();
+      const rect = boardScroll ? boardScroll.getBoundingClientRect() : boardViewport.getBoundingClientRect();
       const isCompact = layoutMode !== 'desktop';
-      const availW = Math.max(200, rect.width - (isCompact ? 4 : 14));
-      const availH = Math.max(120, rect.height - (isCompact ? 4 : 10));
+      const padTotal = isCompact ? 12 : 16;
+      const availW = Math.max(200, rect.width - padTotal);
+      const availH = Math.max(120, rect.height - padTotal);
       const aspect = 1.38;
       const gapRatio = isCompact ? 0.18 : 0.22;
 
       if (!lockScale) {
-        let minC = GRID_COLS, maxC = -1, minR = GRID_ROWS, maxR = -1;
-        let tileCount = 0;
-        for (let r = 0; r < GRID_ROWS; r++) {
-          const rowArr = state.board[r];
-          if (!rowArr) continue;
-          for (let c = 0; c < GRID_COLS; c++) {
-            if (rowArr[c]) {
-              tileCount++;
-              if (c < minC) minC = c;
-              if (c > maxC) maxC = c;
-              if (r < minR) minR = r;
-              if (r > maxR) maxR = r;
+        if (state.boardZoomMode === 'fit') {
+          let minC = GRID_COLS, maxC = -1, minR = GRID_ROWS, maxR = -1;
+          let tileCount = 0;
+          for (let r = 0; r < GRID_ROWS; r++) {
+            const rowArr = state.board[r];
+            if (!rowArr) continue;
+            for (let c = 0; c < GRID_COLS; c++) {
+              if (rowArr[c]) {
+                tileCount++;
+                if (c < minC) minC = c;
+                if (c > maxC) maxC = c;
+                if (r < minR) minR = r;
+                if (r > maxR) maxR = r;
+              }
             }
           }
-        }
 
-        const targetTileW = isCompact ? 34 : 48;
-        const targetTileH = Math.round(targetTileW * aspect);
-        const targetGap = Math.max(8, Math.round(targetTileH * gapRatio));
+          if (tileCount === 0) {
+            state.viewCols = GRID_COLS;
+            state.viewRows = GRID_ROWS;
+            state.viewColStart = 0;
+            state.viewRowStart = 0;
+          } else {
+            const padCol = 1;
+            const padRow = 1;
+            const spanCols = Math.max(10, (maxC - minC + 1) + padCol * 2);
+            const spanRows = Math.max(5, (maxR - minR + 1) + padRow * 2);
 
-        const fitCols = Math.min(GRID_COLS, Math.max(isCompact ? 10 : 14, Math.floor(availW / targetTileW)));
-        const fitRows = Math.min(GRID_ROWS, Math.max(isCompact ? 5 : 6, Math.floor((availH + targetGap) / (targetTileH + targetGap))));
+            state.viewCols = Math.min(GRID_COLS, spanCols);
+            state.viewRows = Math.min(GRID_ROWS, spanRows);
 
-        if (tileCount === 0) {
-          state.viewCols = fitCols;
-          state.viewRows = fitRows;
-          state.viewColStart = Math.floor((GRID_COLS - state.viewCols) / 2);
-          state.viewRowStart = Math.max(0, Math.floor((GRID_ROWS - state.viewRows) / 2));
+            const centerC = (minC + maxC) / 2;
+            let colStart = Math.round(centerC - state.viewCols / 2);
+            colStart = Math.max(0, Math.min(GRID_COLS - state.viewCols, colStart));
+
+            const centerR = (minR + maxR) / 2;
+            let rowStart = Math.round(centerR - state.viewRows / 2);
+            rowStart = Math.max(0, Math.min(GRID_ROWS - state.viewRows, rowStart));
+
+            if (minR < rowStart) rowStart = minR;
+            if (maxR >= rowStart + state.viewRows) rowStart = Math.max(0, maxR - state.viewRows + 1);
+            if (minC < colStart) colStart = minC;
+            if (maxC >= colStart + state.viewCols) colStart = Math.max(0, maxC - state.viewCols + 1);
+
+            state.viewColStart = colStart;
+            state.viewRowStart = rowStart;
+          }
+
+          const maxCellW = Math.floor(availW / state.viewCols);
+          const totalRowFactor = state.viewRows + Math.max(0, state.viewRows - 1) * gapRatio;
+          const maxCellH = Math.floor(availH / totalRowFactor);
+          let cellW = Math.min(maxCellW, Math.floor(maxCellH / aspect));
+          cellW = Math.max(12, Math.min(58, cellW));
+          const cellH = Math.max(17, Math.min(maxCellH, Math.round(cellW * aspect)));
+          const rowGap = Math.max(5, Math.round(cellH * gapRatio));
+
+          state.cellW = cellW;
+          state.cellH = cellH;
+          state.rowGap = rowGap;
+          state.rowStep = cellH + rowGap;
         } else {
-          const padCol = isCompact ? 1 : 2;
-          const padRow = 1;
-          const spanCols = Math.max(fitCols, (maxC - minC + 1) + padCol * 2);
-          const spanRows = Math.max(fitRows, (maxR - minR + 1) + padRow * 2);
+          // 'pan' 모드: 전체 22x8 판을 유지하되, 타일이 너무 작아지지 않도록 최소 크기 보장 후 스크롤 허용
+          state.viewColStart = 0;
+          state.viewRowStart = 0;
+          state.viewCols = GRID_COLS;
+          state.viewRows = GRID_ROWS;
 
-          state.viewCols = Math.min(GRID_COLS, spanCols);
-          state.viewRows = Math.min(GRID_ROWS, spanRows);
+          const maxCellW = Math.floor(availW / GRID_COLS);
+          const totalRowFactor = GRID_ROWS + (GRID_ROWS - 1) * gapRatio;
+          const maxCellH = Math.floor(availH / totalRowFactor);
+          const fitFullCellW = Math.min(maxCellW, Math.floor(maxCellH / aspect));
 
-          const centerC = (minC + maxC) / 2;
-          let colStart = Math.round(centerC - state.viewCols / 2);
-          colStart = Math.max(0, Math.min(GRID_COLS - state.viewCols, colStart));
+          const minComfortCellW = layoutMode === 'compact-landscape'
+            ? 30
+            : layoutMode === 'compact-portrait'
+              ? 34
+              : 32;
 
-          const centerR = (minR + maxR) / 2;
-          let rowStart = Math.round(centerR - state.viewRows / 2);
-          rowStart = Math.max(0, Math.min(GRID_ROWS - state.viewRows, rowStart));
+          const cellW = Math.max(minComfortCellW, Math.min(58, fitFullCellW));
+          const cellH = Math.round(cellW * aspect);
+          const rowGap = Math.max(isCompact ? 7 : 10, Math.round(cellH * gapRatio));
 
-          if (minR < rowStart) rowStart = minR;
-          if (maxR >= rowStart + state.viewRows) rowStart = Math.max(0, maxR - state.viewRows + 1);
-          if (minC < colStart) colStart = minC;
-          if (maxC >= colStart + state.viewCols) colStart = Math.max(0, maxC - state.viewCols + 1);
-
-          state.viewColStart = colStart;
-          state.viewRowStart = rowStart;
+          state.cellW = cellW;
+          state.cellH = cellH;
+          state.rowGap = rowGap;
+          state.rowStep = cellH + rowGap;
         }
       }
 
-      const maxCellW = Math.floor(availW / state.viewCols);
-      const totalRowFactor = state.viewRows + Math.max(0, state.viewRows - 1) * gapRatio;
-      const maxCellH = Math.floor(availH / totalRowFactor);
-      let cellW = Math.min(maxCellW, Math.floor(maxCellH / aspect));
-      cellW = Math.max(12, Math.min(58, cellW));
-      const cellH = Math.max(17, Math.min(maxCellH, Math.round(cellW * aspect)));
-      const rowGap = Math.max(isCompact ? 6 : 10, Math.round(cellH * gapRatio));
-
-      state.cellW = cellW;
-      state.cellH = cellH;
-      state.rowGap = rowGap;
-      state.rowStep = cellH + rowGap;
-
-      boardGrid.style.width = `${cellW * state.viewCols}px`;
-      boardGrid.style.height = `${cellH * state.viewRows + rowGap * Math.max(0, state.viewRows - 1)}px`;
+      const gridW = state.cellW * state.viewCols;
+      const gridH = state.cellH * state.viewRows + state.rowGap * Math.max(0, state.viewRows - 1);
+      boardGrid.style.width = `${gridW}px`;
+      boardGrid.style.height = `${gridH}px`;
+      if (boardGridWrap) {
+        boardGridWrap.style.width = `${gridW}px`;
+        boardGridWrap.style.height = `${gridH}px`;
+      }
+      updateBoardZoomButton();
     }
 
     // ==================== RENDERING ====================
@@ -3470,6 +3628,7 @@
 
     function renderBoard(justSnappedIds = new Set()) {
       boardGrid.innerHTML = '';
+      boardGrid.classList.toggle('board-pan-only', !isMyTurn());
 
       const groups = getBoardGroups(state.board);
       for (const g of groups) {
@@ -3517,6 +3676,7 @@
       }
 
       syncSelectionVisuals();
+      updateBoardZoomButton();
     }
 
     function renderRack() {
@@ -3641,45 +3801,40 @@
         return;
       }
 
-      const gridRect = boardGrid.getBoundingClientRect();
-      const vpRect = boardViewport.getBoundingClientRect();
-      const offsetX = gridRect.left - vpRect.left;
-      const offsetY = gridRect.top - vpRect.top;
-
       magnetGhost.style.display = '';
       if (st.type === 'board-group-insert') {
         magnetGhost.className = 'magnet-ghost snapped-valid flex items-center justify-center';
-        magnetGhost.style.left = `${offsetX + (st.groupStart - state.viewColStart) * state.cellW + 1}px`;
-        magnetGhost.style.top = `${offsetY + (st.row - state.viewRowStart) * state.rowStep + 1}px`;
+        magnetGhost.style.left = `${(st.groupStart - state.viewColStart) * state.cellW + 1}px`;
+        magnetGhost.style.top = `${(st.row - state.viewRowStart) * state.rowStep + 1}px`;
         magnetGhost.style.width = `${(st.groupEnd - st.groupStart + 1) * state.cellW - 2}px`;
         magnetGhost.style.height = `${state.cellH - 2}px`;
         magnetGhost.innerHTML = '<span class="px-1.5 py-0.5 rounded bg-emerald-950/90 text-emerald-200 text-[10px] font-black shadow whitespace-nowrap">+ 끼워넣기</span>';
       } else if (st.type === 'board-split') {
         magnetGhost.className = 'magnet-ghost snapped-valid flex items-center justify-center';
-        magnetGhost.style.left = `${offsetX + (st.groupStart - state.viewColStart) * state.cellW + 1}px`;
-        magnetGhost.style.top = `${offsetY + (st.row - state.viewRowStart) * state.rowStep + 1}px`;
+        magnetGhost.style.left = `${(st.groupStart - state.viewColStart) * state.cellW + 1}px`;
+        magnetGhost.style.top = `${(st.row - state.viewRowStart) * state.rowStep + 1}px`;
         magnetGhost.style.width = `${(st.groupEnd - st.groupStart + 1) * state.cellW - 2}px`;
         magnetGhost.style.height = `${state.cellH - 2}px`;
         magnetGhost.innerHTML = '<span class="px-1.5 py-0.5 rounded bg-emerald-950/90 text-emerald-200 text-[10px] font-black shadow">✂ 자동 분리</span>';
       } else if (st.type === 'board-compact') {
         magnetGhost.className = 'magnet-ghost snapped-magnet flex items-center justify-center';
-        magnetGhost.style.left = `${offsetX + (st.col - state.viewColStart) * state.cellW + 1}px`;
-        magnetGhost.style.top = `${offsetY + (st.row - state.viewRowStart) * state.rowStep + 1}px`;
+        magnetGhost.style.left = `${(st.col - state.viewColStart) * state.cellW + 1}px`;
+        magnetGhost.style.top = `${(st.row - state.viewRowStart) * state.rowStep + 1}px`;
         magnetGhost.style.width = `${interact.selectedTiles.length * state.cellW - 2}px`;
         magnetGhost.style.height = `${state.cellH - 2}px`;
         magnetGhost.innerHTML = '<span class="px-1 py-0.5 rounded bg-sky-950/90 text-sky-200 text-[9px] font-black shadow whitespace-nowrap">✨ 자리 자동 확보</span>';
       } else if (st.type === 'board-blocked') {
         magnetGhost.className = 'magnet-ghost snapped-blocked flex items-center justify-center';
-        magnetGhost.style.left = `${offsetX + (st.col - state.viewColStart) * state.cellW + 1}px`;
-        magnetGhost.style.top = `${offsetY + (st.row - state.viewRowStart) * state.rowStep + 1}px`;
+        magnetGhost.style.left = `${(st.col - state.viewColStart) * state.cellW + 1}px`;
+        magnetGhost.style.top = `${(st.row - state.viewRowStart) * state.rowStep + 1}px`;
         magnetGhost.style.width = `${interact.selectedTiles.length * state.cellW - 2}px`;
         magnetGhost.style.height = `${state.cellH - 2}px`;
         magnetGhost.innerHTML = '<span class="px-1 py-0.5 rounded bg-rose-950/90 text-rose-100 text-[9px] font-black shadow whitespace-nowrap">✕ 붙이기 불가</span>';
       } else {
         const hasShift = Boolean(st.pushedHorizontally || st.movedAdjRow);
         magnetGhost.className = 'magnet-ghost ' + (st.movedAdjRow ? 'snapped-magnet' : st.pushedHorizontally ? 'snapped-valid' : st.isMagnet ? (st.isValidMerge ? 'snapped-valid' : 'snapped-magnet') : 'snapped-free') + (hasShift ? ' flex items-center justify-center' : '');
-        magnetGhost.style.left = `${offsetX + (st.col - state.viewColStart) * state.cellW + 1}px`;
-        magnetGhost.style.top = `${offsetY + (st.row - state.viewRowStart) * state.rowStep + 1}px`;
+        magnetGhost.style.left = `${(st.col - state.viewColStart) * state.cellW + 1}px`;
+        magnetGhost.style.top = `${(st.row - state.viewRowStart) * state.rowStep + 1}px`;
         magnetGhost.style.width = `${interact.selectedTiles.length * state.cellW - 2}px`;
         magnetGhost.style.height = `${state.cellH - 2}px`;
         magnetGhost.innerHTML = st.movedAdjRow
@@ -3696,16 +3851,11 @@
         remoteDragGhost.innerHTML = '';
         return;
       }
-      const gridRect = boardGrid.getBoundingClientRect();
-      const vpRect = boardViewport.getBoundingClientRect();
-      const offsetX = gridRect.left - vpRect.left;
-      const offsetY = gridRect.top - vpRect.top;
-
       const tileW = Math.max(12, state.cellW - 2);
       const tileH = Math.max(17, state.cellH - 2);
       remoteDragGhost.style.display = 'flex';
-      remoteDragGhost.style.left = `${offsetX + (payload.col - state.viewColStart) * state.cellW}px`;
-      remoteDragGhost.style.top = `${offsetY + (payload.row - state.viewRowStart) * state.rowStep - 18}px`;
+      remoteDragGhost.style.left = `${(payload.col - state.viewColStart) * state.cellW}px`;
+      remoteDragGhost.style.top = `${(payload.row - state.viewRowStart) * state.rowStep - 18}px`;
 
       remoteDragGhost.innerHTML = '';
       const badge = document.createElement('div');
@@ -3737,6 +3887,99 @@
         socket.emit('game:dragPreview', { active: false });
       }
     }
+
+    // ==================== BOARD PANNING (MOUSE) & EDGE AUTO-SCROLL ====================
+    const boardMousePan = { active: false, pointerId: null, startX: 0, startY: 0, startLeft: 0, startTop: 0 };
+
+    if (boardScroll) {
+      boardScroll.addEventListener('pointerdown', (e) => {
+        if (e.pointerType !== 'mouse' || e.button !== 0) return;
+        if (e.target.closest('.rk-tile')) return;
+        if (boardScroll.scrollWidth <= boardScroll.clientWidth + 2 && boardScroll.scrollHeight <= boardScroll.clientHeight + 2) return;
+        boardMousePan.active = true;
+        boardMousePan.pointerId = e.pointerId;
+        boardMousePan.startX = e.clientX;
+        boardMousePan.startY = e.clientY;
+        boardMousePan.startLeft = boardScroll.scrollLeft;
+        boardMousePan.startTop = boardScroll.scrollTop;
+        boardScroll.style.cursor = 'grabbing';
+        window.addEventListener('pointermove', onBoardMousePanMove, { passive: false });
+        window.addEventListener('pointerup', onBoardMousePanUp);
+        window.addEventListener('pointercancel', onBoardMousePanUp);
+      });
+    }
+
+    function onBoardMousePanMove(e) {
+      if (!boardMousePan.active || e.pointerId !== boardMousePan.pointerId) return;
+      e.preventDefault();
+      boardScroll.scrollLeft = boardMousePan.startLeft - (e.clientX - boardMousePan.startX);
+      boardScroll.scrollTop = boardMousePan.startTop - (e.clientY - boardMousePan.startY);
+    }
+
+    function onBoardMousePanUp(e) {
+      if (!boardMousePan.active || e.pointerId !== boardMousePan.pointerId) return;
+      boardMousePan.active = false;
+      boardMousePan.pointerId = null;
+      boardScroll.style.cursor = '';
+      window.removeEventListener('pointermove', onBoardMousePanMove);
+      window.removeEventListener('pointerup', onBoardMousePanUp);
+      window.removeEventListener('pointercancel', onBoardMousePanUp);
+    }
+
+    function startDragAutoScroll() {
+      if (dragAutoScrollRaf) return;
+      function step() {
+        if (!interact.active || !interact.isDragging || !boardScroll) {
+          dragAutoScrollRaf = null;
+          return;
+        }
+        const hasScrollX = boardScroll.scrollWidth > boardScroll.clientWidth + 2;
+        const hasScrollY = boardScroll.scrollHeight > boardScroll.clientHeight + 2;
+        if (hasScrollX || hasScrollY) {
+          const box = boardScroll.getBoundingClientRect();
+          const x = interact.currX;
+          const y = interact.currY - interact.dragLiftY;
+          const edge = 44;
+          const maxSpd = 9.5;
+          let dx = 0;
+          let dy = 0;
+
+          if (x >= box.left - 16 && x <= box.right + 16 && y >= box.top - 20 && y <= box.bottom + 24) {
+            if (hasScrollX) {
+              if (x - box.left < edge) dx = -maxSpd * Math.min(1, (edge - (x - box.left)) / edge);
+              else if (box.right - x < edge) dx = maxSpd * Math.min(1, (edge - (box.right - x)) / edge);
+            }
+            if (hasScrollY) {
+              if (y - box.top < edge) dy = -maxSpd * Math.min(1, (edge - (y - box.top)) / edge);
+              else if (box.bottom - y < edge) dy = maxSpd * Math.min(1, (edge - (box.bottom - y)) / edge);
+            }
+          }
+
+          if (dx !== 0 || dy !== 0) {
+            const prevL = boardScroll.scrollLeft;
+            const prevT = boardScroll.scrollTop;
+            boardScroll.scrollLeft += dx;
+            boardScroll.scrollTop += dy;
+            if (boardScroll.scrollLeft !== prevL || boardScroll.scrollTop !== prevT) {
+              interact.snapTarget = computeDropTargetAt(interact.currX, interact.currY);
+              updateMagnetGhost(interact.snapTarget);
+              highlightRackHover(interact.snapTarget);
+              emitDragPreviewThrottled(interact.snapTarget);
+            }
+          }
+        }
+        dragAutoScrollRaf = requestAnimationFrame(step);
+      }
+      dragAutoScrollRaf = requestAnimationFrame(step);
+    }
+
+    function stopDragAutoScroll() {
+      if (dragAutoScrollRaf) {
+        cancelAnimationFrame(dragAutoScrollRaf);
+        dragAutoScrollRaf = null;
+      }
+    }
+
     // ==================== STABLE POINTER INTERACTION ====================
     function clearLifted() {
       if (!lifted.active) return;
@@ -3762,14 +4005,14 @@
       if (interact.pointerType === 'mouse') return e.pointerType === 'mouse' || e.type === 'mouseup';
       return e.pointerId === interact.pointerId;
     }
-
-    function forceResetInteraction() {
+function forceResetInteraction() {
       window.removeEventListener('pointermove', onGlobalPointerMove);
       window.removeEventListener('pointerup', onGlobalPointerUp);
       window.removeEventListener('pointercancel', onGlobalPointerCancel);
       window.removeEventListener('mouseup', onMouseUpFallback);
       releaseActiveCapture();
       cancelHoldLoop();
+      stopDragAutoScroll();
       dragLayer.style.display = 'none';
       magnetGhost.style.display = 'none';
       highlightRackHover(null);
@@ -3939,6 +4182,7 @@
 
       positionDragLayer(interact.currX, interact.currY);
       syncSelectionVisuals();
+      startDragAutoScroll();
     }
 
     function positionDragLayer(clientX, clientY) {
@@ -4017,6 +4261,7 @@
 
       releaseActiveCapture();
       cancelHoldLoop();
+      stopDragAutoScroll();
       dragLayer.style.display = 'none';
       magnetGhost.style.display = 'none';
       highlightRackHover(null);
@@ -4528,7 +4773,6 @@
         setActiveChatTab('room');
       }
 
-      // 모바일·태블릿에서는 게임 시작 시 보드/랙이 가려지지 않도록 채팅창 자동 접기
       if (state.phase === 'playing' && prevPhase !== 'playing' && window.innerWidth < 1024) {
         closePersistentChat(false);
         return;
@@ -4640,6 +4884,11 @@
         gameOverModal.classList.add('hidden');
         ensurePersistentChatVisibleForRoom(payload, prevPhase);
         renderAll();
+        if (prevPhase !== 'playing') {
+          requestAnimationFrame(() => centerBoardScroll());
+        } else if (state.boardZoomMode === 'pan' && state.newlyHighlightedAIIds.size > 0) {
+          requestAnimationFrame(() => scrollBoardToOccupiedTiles(state.newlyHighlightedAIIds));
+        }
       } else if (state.phase === 'gameover') {
         nicknameModal.classList.add('hidden');
         chatLobbyModal.classList.add('hidden');
@@ -4713,6 +4962,7 @@
         if (prevPlayerIndex !== currentPlayerIndex && state.phase === 'playing') {
           renderPlayersSidebar();
           renderPoolAndStatus();
+          boardGrid.classList.toggle('board-pan-only', !isMyTurn());
           updateControls();
           if (!interact.active) {
             requestRoomResync();
@@ -4958,6 +5208,7 @@
       globalUnreadCount = 0;
       state.code = null;
       state.phase = 'lobby';
+      state.boardZoomMode = 'pan';
       state.isSpectator = false;
       state.spectatorViewingIdx = 0;
       state.spectatorCount = 0;
@@ -4996,6 +5247,16 @@
         },
       });
     }
+
+    btnBoardZoomMode.addEventListener('click', () => {
+      if (state.phase !== 'playing' && state.phase !== 'gameover') return;
+      state.boardZoomMode = state.boardZoomMode === 'pan' ? 'fit' : 'pan';
+      computeBoardDimensions(false);
+      renderBoard();
+      if (state.boardZoomMode === 'pan') {
+        requestAnimationFrame(() => centerBoardScroll());
+      }
+    });
 
     btnInGameChat.addEventListener('click', togglePersistentChat);
     document.getElementById('btnCloseInGameChat').addEventListener('click', () => closePersistentChat(true));
