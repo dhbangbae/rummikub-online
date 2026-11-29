@@ -1935,6 +1935,9 @@
       if (hasEnteredLobby) {
         nicknameModal.classList.add('hidden');
         chatLobbyModal.classList.remove('hidden');
+        requestAnimationFrame(() => {
+          lobbyChatMessages.scrollTop = lobbyChatMessages.scrollHeight;
+        });
         if (socket && socket.connected) {
           socket.emit('lobby:getRooms', {}, (res) => {
             if (res && res.ok) {
