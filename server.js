@@ -1,1021 +1,113 @@
-'use strict';
-
-const path = require('path');
-const http = require('http');
-const express = require('express');
-const { Server } = require('socket.io');
-
-const app = express();
-const server = http.createServer(app);
-const io = new Server(server, {
-  cors: { origin: '*' },
-  pingInterval: 20000,
-  pingTimeout: 25000,
-});
-
-const PORT = process.env.PORT || 3000;
-
-app.use(express.static(path.join(__dirname, 'public')));
-app.get('/health', (_req, res) => res.status(200).json({ ok: true }));
-
-// ==================== CONSTANTS ====================
-const COLORS = ['black', 'red', 'blue', 'orange'];
-const COLOR_ORDER = { black: 0, red: 1, blue: 2, orange: 3 };
-const GRID_COLS = 22;
-const GRID_ROWS = 8;
-const TURN_SECONDS = 40;
-const AI_NAMES = ['Congo', 'Daphne', 'Vera'];
-
-const rooms = new Map(); // code -> room
-const lobbyUsers = new Map(); // socket.id -> { sessionId, name, socketId }
-const lobbyMessages = []; // recent chat & system messages (max 60)
-const MAX_LOBBY_MESSAGES = 60;
-
-// ==================== LOBBY CHAT & ROOM LIST HELPERS ====================
-function getLobbyUsersList() {
-  const bySid = new Map();
-  for (const u of lobbyUsers.values()) {
-    bySid.set(u.sessionId, { sessionId: u.sessionId, name: u.name });
-  }
-  return Array.from(bySid.values());
-}
-
-function getPublicRoomsList() {
-  const list = [];
-  for (const room of rooms.values()) {
-    const host = room.players.find((p) => p.sessionId === room.hostSessionId) || room.players[0];
-    const spectatorCount = (room.spectators || []).filter((s) => s.connected).length;
-    const rejoinablePlayers = room.players
-      .filter((p) => !p.isAI && (p.hasLeft || !p.connected))
-      .map((p) => ({ sessionId: p.sessionId, name: p.name }));
-    const activePlayerSessionIds = room.players
-      .filter((p) => !p.isAI)
-      .map((p) => p.sessionId);
-    list.push({
-      code: room.code,
-      phase: room.phase,
-      hostName: host ? host.name : '방장',
-      playerCount: room.players.length,
-      maxPlayers: room.maxPlayers,
-      spectatorCount,
-      rejoinablePlayers,
-      activePlayerSessionIds,
-      createdAt: room.createdAt || 0,
-    });
-  }
-  list.sort((a, b) => {
-    if (a.phase === 'waiting' && b.phase !== 'waiting') return -1;
-    if (a.phase !== 'waiting' && b.phase === 'waiting') return 1;
-    return b.createdAt - a.createdAt;
-  });
-  return list;
-}
-
-function broadcastLobbyUpdate() {
-  io.to('lobby').emit('lobby:update', {
-    users: getLobbyUsersList(),
-    rooms: getPublicRoomsList(),
-  });
-}
-
-function pushLobbyMessage(entry) {
-  lobbyMessages.push(entry);
-  if (lobbyMessages.length > MAX_LOBBY_MESSAGES) {
-    lobbyMessages.splice(0, lobbyMessages.length - MAX_LOBBY_MESSAGES);
-  }
-  io.to('lobby').emit('lobby:chatMessage', entry);
-}
-
-function pushLobbySystemMessage(text, roomCode = null) {
-  pushLobbyMessage({
-    id: `sys-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-    type: 'system',
-    senderName: '시스템',
-    sessionId: null,
-    text,
-    roomCode,
-    timestamp: Date.now(),
-  });
-}
-
-// ==================== DECK & BOARD HELPERS ====================
-function createDeck() {
-  const tiles = [];
-  let id = 1;
-  for (let copy = 0; copy < 2; copy++) {
-    for (const color of COLORS) {
-      for (let num = 1; num <= 13; num++) {
-        tiles.push({ id: id++, color, num, isJoker: false });
-      }
-    }
-  }
-  tiles.push({ id: id++, color: 'red', num: 0, isJoker: true });
-  tiles.push({ id: id++, color: 'black', num: 0, isJoker: true });
-
-  for (let i = tiles.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
-    [tiles[i], tiles[j]] = [tiles[j], tiles[i]];
-  }
-  return tiles;
-}
-
-function createEmptyBoard() {
-  return Array.from({ length: GRID_ROWS }, () => Array(GRID_COLS).fill(null));
-}
-
-function cloneBoard(b) {
-  return b.map((row) => row.map((t) => (t ? { ...t } : null)));
-}
-
-function cloneRack(r) {
-  return r.map((t) => (t ? { ...t } : null));
-}
-
-function getRackTiles(player) {
-  return player.rack.filter(Boolean);
-}
-
-function ensureRackCapacity(player) {
-  const minSlots = 20;
-  const count = getRackTiles(player).length;
-  const neededPerRow = Math.max(10, Math.ceil(count / 2) + 2);
-  const targetLen = Math.max(minSlots, neededPerRow * 2);
-  while (player.rack.length < targetLen) player.rack.push(null);
-  if (player.rack.length % 2 !== 0) player.rack.push(null);
-}
-
-function addTileToRack(player, tile) {
-  ensureRackCapacity(player);
-  const emptyIdx = player.rack.indexOf(null);
-  if (emptyIdx !== -1) player.rack[emptyIdx] = tile;
-  else player.rack.push(tile);
-}
-
-function drawTileFromPool(room, player) {
-  if (room.pool.length === 0) return null;
-  const tile = room.pool.pop();
-  addTileToRack(player, tile);
-  if (room.pool.length === 0 && room.finalRoundTurnsLeft === null && !room.finalRoundJustTriggered) {
-    room.finalRoundJustTriggered = true;
-    room.finalRoundTriggerName = player.name;
-    room.finalRoundTriggerSessionId = player.sessionId;
-  }
-  return tile;
-}
-
-function generateRoomCode() {
-  for (let tries = 0; tries < 200; tries++) {
-    const code = String(Math.floor(1000 + Math.random() * 9000));
-    if (!rooms.has(code)) return code;
-  }
-  return String(Math.floor(1000 + Math.random() * 9000));
-}
-
-// ==================== RUMMIKUB VALIDATION ====================
-function validateSet(tiles) {
-  if (!tiles || tiles.length < 3) return { valid: false, type: null, points: 0 };
-  const nonJokers = tiles.filter((t) => !t.isJoker);
-  if (nonJokers.length === 0) return { valid: false, type: null, points: 0 };
-
-  if (tiles.length <= 4) {
-    const num = nonJokers[0].num;
-    const allSameNum = nonJokers.every((t) => t.num === num);
-    const colorSet = new Set(nonJokers.map((t) => t.color));
-    if (allSameNum && colorSet.size === nonJokers.length) {
-      return { valid: true, type: 'group', points: num * tiles.length };
-    }
-  }
-
-  if (tiles.length <= 13) {
-    const color = nonJokers[0].color;
-    if (nonJokers.every((t) => t.color === color)) {
-      const firstIdx = tiles.findIndex((t) => !t.isJoker);
-      const startNum = tiles[firstIdx].num - firstIdx;
-      if (startNum >= 1 && startNum + tiles.length - 1 <= 13) {
-        let ok = true;
-        let pts = 0;
-        for (let i = 0; i < tiles.length; i++) {
-          const expected = startNum + i;
-          if (!tiles[i].isJoker && tiles[i].num !== expected) {
-            ok = false;
-            break;
-          }
-          pts += expected;
-        }
-        if (ok) return { valid: true, type: 'run', points: pts };
-      }
-    }
-  }
-  return { valid: false, type: null, points: 0 };
-}
-
-function getBoardGroups(board) {
-  const groups = [];
-  for (let r = 0; r < GRID_ROWS; r++) {
-    const rowArr = board[r];
-    if (!rowArr) continue;
-    let c = 0;
-    while (c < GRID_COLS) {
-      if (rowArr[c]) {
-        const startCol = c;
-        const tiles = [];
-        while (c < GRID_COLS && rowArr[c]) {
-          tiles.push(rowArr[c]);
-          c++;
-        }
-        const check = validateSet(tiles);
-        groups.push({ row: r, startCol, endCol: c - 1, tiles, ...check });
-      } else {
-        c++;
-      }
-    }
-  }
-  return groups;
-}
-
-function hasBoardChangedFromSnapshot(room) {
-  if (!room.turnSnapshot) return false;
-  for (let r = 0; r < GRID_ROWS; r++) {
-    for (let c = 0; c < GRID_COLS; c++) {
-      const a = room.board[r][c];
-      const b = room.turnSnapshot.board[r][c];
-      if ((a ? a.id : null) !== (b ? b.id : null)) return true;
-    }
-  }
-  return false;
-}
-
-function evaluateTurnState(room) {
-  const player = room.players[room.currentPlayerIndex];
-  if (!player || !room.turnSnapshot) {
-    return { canConfirm: false, playedCount: 0, allValid: true, meldPoints: 0, reason: '' };
-  }
-
-  const currentBoardIds = new Set();
-  for (let r = 0; r < GRID_ROWS; r++) {
-    for (let c = 0; c < GRID_COLS; c++) {
-      if (room.board[r][c]) currentBoardIds.add(room.board[r][c].id);
-    }
-  }
-
-  let playedCount = 0;
-  for (const id of room.playedFromRackIds) {
-    if (currentBoardIds.has(id)) playedCount++;
-  }
-
-  const snapBoardIds = new Set();
-  for (let r = 0; r < GRID_ROWS; r++) {
-    for (let c = 0; c < GRID_COLS; c++) {
-      if (room.turnSnapshot.board[r][c]) snapBoardIds.add(room.turnSnapshot.board[r][c].id);
-    }
-  }
-
-  for (const id of snapBoardIds) {
-    if (!currentBoardIds.has(id)) {
-      return { canConfirm: false, playedCount, allValid: false, meldPoints: 0, reason: '바닥 타일이 누락되었습니다.' };
-    }
-  }
-
-  const groups = getBoardGroups(room.board);
-  const allValid = groups.every((g) => g.valid);
-
-  if (playedCount === 0) {
-    return {
-      canConfirm: false,
-      playedCount: 0,
-      allValid,
-      meldPoints: 0,
-      reason: allValid ? '내 패를 내려놓거나 우측 + 로 뽑으세요.' : '빨간 테두리 세트를 수정하세요.',
-    };
-  }
-
-  if (!player.hasMelded) {
-    let meldPoints = 0;
-    let touchedOldBoard = false;
-
-    const snapGroups = getBoardGroups(room.turnSnapshot.board);
-    const currentOldSigs = new Set(
-      groups
-        .filter((g) => g.tiles.every((t) => snapBoardIds.has(t.id)))
-        .map((g) => g.tiles.map((t) => t.id).sort((a, b) => a - b).join(','))
-    );
-    for (const sg of snapGroups) {
-      const sig = sg.tiles.map((t) => t.id).sort((a, b) => a - b).join(',');
-      if (!currentOldSigs.has(sig)) {
-        touchedOldBoard = true;
-        break;
-      }
-    }
-
-    for (const g of groups) {
-      const hasNew = g.tiles.some((t) => room.playedFromRackIds.has(t.id));
-      const hasOld = g.tiles.some((t) => snapBoardIds.has(t.id));
-      if (hasNew && hasOld) touchedOldBoard = true;
-      if (hasNew && !hasOld && g.valid) meldPoints += g.points;
-    }
-
-    if (touchedOldBoard) {
-      return { canConfirm: false, playedCount, allValid, meldPoints, reason: '첫 등록 전에는 기존 바닥 패를 조합할 수 없습니다.' };
-    }
-    if (!allValid) {
-      return { canConfirm: false, playedCount, allValid: false, meldPoints, reason: '유효하지 않은 세트가 있습니다.' };
-    }
-    if (meldPoints < 30) {
-      return { canConfirm: false, playedCount, allValid: true, meldPoints, reason: `첫 등록 30점 이상 필요 (현재 ${meldPoints}점)` };
-    }
-    return { canConfirm: true, playedCount, allValid: true, meldPoints, reason: `첫 등록 가능 (${meldPoints}점)!` };
-  }
-
-  if (!allValid) {
-    return { canConfirm: false, playedCount, allValid: false, meldPoints: 0, reason: '빨간 테두리 세트를 수정하세요.' };
-  }
-  return { canConfirm: true, playedCount, allValid: true, meldPoints: 0, reason: '유효한 배치입니다! ✓ 를 누르세요.' };
-}
-
-function calcRackPenalty(player) {
-  return getRackTiles(player).reduce((acc, t) => acc + (t.isJoker ? 30 : t.num), 0);
-}
-
-// ==================== INITIAL RACK SORT ====================
-function sortInitialRack(player) {
-  const tiles = getRackTiles(player);
-  tiles.sort((a, b) => {
-    if (a.isJoker !== b.isJoker) return a.isJoker ? 1 : -1;
-    if (a.color !== b.color) return COLOR_ORDER[a.color] - COLOR_ORDER[b.color];
-    if (a.num !== b.num) return a.num - b.num;
-    return a.id - b.id;
-  });
-  const rack = Array(20).fill(null);
-  tiles.forEach((t, idx) => {
-    rack[idx] = t;
-  });
-  player.rack = rack;
-}
-
-// ==================== STATE BROADCASTING ====================
-function buildRoomPayloadFor(room, targetSessionId) {
-  const meIdx = room.players.findIndex((p) => p.sessionId === targetSessionId);
-  const me = meIdx >= 0 ? room.players[meIdx] : null;
-  const spectators = room.spectators || [];
-  const isSpectator = meIdx === -1 && spectators.some((s) => s.sessionId === targetSessionId);
-  const evalRes = room.phase === 'playing' ? evaluateTurnState(room) : null;
-
-  return {
-    code: room.code,
-    phase: room.phase,
-    maxPlayers: room.maxPlayers,
-    aiDifficulty: room.aiDifficulty || 'pro',
-    hostSessionId: room.hostSessionId,
-    currentPlayerIndex: room.currentPlayerIndex,
-    poolCount: room.pool.length,
-    timeLeft: room.timeLeft,
-    finalRoundTurnsLeft: room.finalRoundTurnsLeft,
-    finalRoundTriggerName: room.finalRoundTriggerName,
-    board: room.board,
-    myPlayerIndex: meIdx,
-    isSpectator,
-    spectatorCount: spectators.filter((s) => s.connected).length,
-    spectators: spectators.filter((s) => s.connected).map((s) => ({
-      sessionId: s.sessionId,
-      name: s.name,
-    })),
-    myRack: me ? me.rack : [],
-    playedFromRackIds: Array.from(room.playedFromRackIds),
-    recentAITileIds: Array.from(room.recentAITileIds),
-    hasBoardChanged: hasBoardChangedFromSnapshot(room),
-    evalState: evalRes,
-    players: room.players.map((p, idx) => ({
-      index: idx,
-      sessionId: p.sessionId,
-      name: p.name,
-      isAI: p.isAI,
-      connected: p.connected,
-      hasLeft: Boolean(p.hasLeft),
-      aiTakeover: !p.isAI && (Boolean(p.hasLeft) || !p.connected),
-      hasMelded: p.hasMelded,
-      tileCount: getRackTiles(p).length,
-      isHost: p.sessionId === room.hostSessionId,
-      rack: isSpectator ? p.rack : undefined,
-    })),
-    chatMessages: room.messages || [],
-    gameOverData: room.gameOverData || null,
-  };
-}
-
-function broadcastRoom(room, toast = null) {
-  for (const p of room.players) {
-    if (!p.isAI && p.socketId) {
-      const sock = io.sockets.sockets.get(p.socketId);
-      if (sock) {
-        sock.emit('room:state', buildRoomPayloadFor(room, p.sessionId));
-        if (toast) sock.emit('room:toast', toast);
-      }
-    }
-  }
-  for (const s of (room.spectators || [])) {
-    if (s.socketId) {
-      const sock = io.sockets.sockets.get(s.socketId);
-      if (sock) {
-        sock.emit('room:state', buildRoomPayloadFor(room, s.sessionId));
-        if (toast) sock.emit('room:toast', toast);
-      }
-    }
-  }
-}
-
-function broadcastTimer(room) {
-  io.to(room.code).emit('game:timer', {
-    timeLeft: room.timeLeft,
-    currentPlayerIndex: room.currentPlayerIndex,
-  });
-}
-
-// ==================== TURN & TIMER ENGINE ====================
-function clearRoomTimers(room) {
-  if (room.timerInterval) {
-    clearInterval(room.timerInterval);
-    room.timerInterval = null;
-  }
-  if (room.aiTimeout) {
-    clearTimeout(room.aiTimeout);
-    room.aiTimeout = null;
-  }
-  if (Array.isArray(room.aiStepTimeouts)) {
-    room.aiStepTimeouts.forEach((t) => clearTimeout(t));
-    room.aiStepTimeouts = [];
-  }
-}
-
-function closeRoomCompletely(room, message = '방 개설자가 방을 종료했습니다.') {
-  if (!room) return;
-  clearRoomTimers(room);
-  if (room.cleanupTimeout) {
-    clearTimeout(room.cleanupTimeout);
-    room.cleanupTimeout = null;
-  }
-
-  const code = room.code;
-  io.to(code).emit('room:closed', { message });
-
-  for (const p of room.players) {
-    if (p.socketId) {
-      const sock = io.sockets.sockets.get(p.socketId);
-      if (sock) {
-        sock.leave(code);
-        sock.data.roomCode = null;
-      }
-    }
-  }
-  for (const s of (room.spectators || [])) {
-    if (s.socketId) {
-      const sock = io.sockets.sockets.get(s.socketId);
-      if (sock) {
-        sock.leave(code);
-        sock.data.roomCode = null;
-      }
-    }
-  }
-
-  rooms.delete(code);
-  pushLobbySystemMessage(`게임방 [${code}]이 종료되었습니다.`);
-  broadcastLobbyUpdate();
-}
-
-function startGameInRoom(room, fillWithAI = false) {
-  clearRoomTimers(room);
-
-  room.aiDifficulty = 'pro';
-
-  // 연결이 유지된 기존 인간 플레이어만 유지
-  room.players = room.players.filter((p) => !p.isAI && !p.hasLeft && p.connected);
-
-  // 관전 중인 사람을 들어온 순서대로 플레이어로 참가시킴
-  const promotedNames = [];
-  if (Array.isArray(room.spectators) && room.spectators.length > 0) {
-    const remainingSpectators = [];
-    for (const s of room.spectators) {
-      if (!s.connected) continue;
-      if (room.players.some((p) => p.sessionId === s.sessionId)) continue;
-      if (room.players.length < room.maxPlayers) {
-        room.players.push({
-          sessionId: s.sessionId,
-          socketId: s.socketId,
-          name: s.name,
-          isAI: false,
-          connected: true,
-          hasLeft: false,
-          hasMelded: false,
-          holdTurns: 0,
-          rack: [],
-        });
-        promotedNames.push(s.name);
-      } else {
-        remainingSpectators.push(s);
-      }
-    }
-    room.spectators = remainingSpectators;
-  }
-
-  if (fillWithAI) {
-    let aiIdx = 0;
-    while (room.players.length < room.maxPlayers) {
-      room.players.push({
-        sessionId: `ai-${Date.now()}-${aiIdx}`,
-        socketId: null,
-        name: AI_NAMES[aiIdx % AI_NAMES.length],
-        isAI: true,
-        connected: true,
-        hasLeft: false,
-        hasMelded: false,
-        holdTurns: 0,
-        rack: [],
-      });
-      aiIdx++;
-    }
-  }
-
-  if (room.players.length < 2) {
-    return { error: '최소 2명 이상이 필요합니다. 친구를 초대하거나 AI를 채워 시작하세요.' };
-  }
-
-  if (!room.players.some((p) => p.sessionId === room.hostSessionId)) {
-    const nextHuman = room.players.find((p) => !p.isAI);
-    if (nextHuman) room.hostSessionId = nextHuman.sessionId;
-  }
-
-  // 무작위 추첨으로 1번(선) 및 자리 순서 배정 (Fisher-Yates Shuffle)
-  for (let i = room.players.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
-    [room.players[i], room.players[j]] = [room.players[j], room.players[i]];
-  }
-
-  room.phase = 'playing';
-  room.pool = createDeck();
-  room.board = createEmptyBoard();
-  room.currentPlayerIndex = 0;
-  room.consecutivePasses = 0;
-  room.finalRoundJustTriggered = false;
-  room.finalRoundTurnsLeft = null;
-  room.finalRoundTriggerName = null;
-  room.finalRoundTriggerSessionId = null;
-  room.recentAITileIds = new Set();
-  room.gameOverData = null;
-
-  for (const p of room.players) {
-    p.hasMelded = false;
-    p.holdTurns = 0;
-    p.rack = Array(20).fill(null);
-    for (let i = 0; i < 14; i++) {
-      p.rack[i] = room.pool.pop();
-    }
-    sortInitialRack(p);
-  }
-
-  startTurn(room);
-
-  if (promotedNames.length > 0) {
-    io.to(room.code).emit('room:toast', {
-      msg: `👀 관전자 [${promotedNames.join(', ')}]님이 들어온 순서대로 플레이어로 참가했습니다!`,
-      tone: 'info',
-    });
-  }
-  io.to(room.code).emit('room:toast', {
-    msg: `🎲 무작위 추첨 결과 [${room.players[0].name}]님이 1번(선)으로 배정되었습니다!`,
-    tone: 'success',
-  });
-  return { ok: true };
-}
-
-function startTurn(room) {
-  clearRoomTimers(room);
-  const player = room.players[room.currentPlayerIndex];
-  if (!player) return;
-
-  room.turnSnapshot = {
-    board: cloneBoard(room.board),
-    rack: cloneRack(player.rack),
-  };
-  room.playedFromRackIds = new Set(getRackTiles(player).map((t) => t.id));
-  room.timeLeft = TURN_SECONDS;
-  room.turnDeadline = Date.now() + TURN_SECONDS * 1000;
-  room.handlingTimeout = false;
-
-  io.to(room.code).emit('game:remoteDrag', { active: false });
-  broadcastRoom(room);
-
-  if (room.finalRoundTurnsLeft === 1 && player.sessionId === room.finalRoundTriggerSessionId) {
-    io.to(room.code).emit('room:toast', {
-      msg: `🔥 마지막 카드를 뽑은 ${player.name}님의 마지막 차례입니다! 턴 종료 시 점수로 등수를 계산합니다.`,
-      tone: 'info',
-    });
-  }
-
-  if (!player.isAI && !player.hasLeft && player.connected && player.socketId) {
-    io.to(player.socketId).emit('game:yourTurn', { timeLeft: TURN_SECONDS });
-  }
-
-  room.timerInterval = setInterval(() => {
-    try {
-      if (room.phase !== 'playing') {
-        clearRoomTimers(room);
-        return;
-      }
-      const remaining = Math.max(0, Math.ceil((room.turnDeadline - Date.now()) / 1000));
-      room.timeLeft = remaining;
-      broadcastTimer(room);
-      if (remaining <= 0) {
-        handleTurnTimeout(room);
-      }
-    } catch (err) {
-      console.error('[TimerError]', err);
-    }
-  }, 1000);
-
-  if (player.isAI || player.hasLeft) {
-    room.aiTimeout = setTimeout(() => {
-      try {
-        executeAITurn(room);
-      } catch (err) {
-        console.error('[AIError]', err);
-        if (room.phase === 'playing') {
-          if (room.pool.length > 0) drawTileFromPool(room, player);
-          room.consecutivePasses++;
-          advanceToNextPlayer(room);
-        }
-      }
-    }, 950);
-  } else if (!player.connected) {
-    // 일시적 새로고침(F5) 유예 3초 후에도 미접속이면 컴퓨터가 이어서 플레이
-    room.aiTimeout = setTimeout(() => {
-      try {
-        if (room.phase === 'playing' && room.players[room.currentPlayerIndex] === player && !player.connected) {
-          executeAITurn(room);
-        }
-      } catch (err) {
-        console.error('[DisconnectedAIError]', err);
-        if (room.phase === 'playing') {
-          if (room.pool.length > 0) drawTileFromPool(room, player);
-          room.consecutivePasses++;
-          advanceToNextPlayer(room);
-        }
-      }
-    }, 3000);
-  }
-}
-
-function didDamageExistingBoard(room) {
-  if (!room.turnSnapshot) return false;
-  const snapBoardIds = new Set();
-  for (let r = 0; r < GRID_ROWS; r++) {
-    for (let c = 0; c < GRID_COLS; c++) {
-      if (room.turnSnapshot.board[r][c]) snapBoardIds.add(room.turnSnapshot.board[r][c].id);
-    }
-  }
-  const currentBoardIds = new Set();
-  for (let r = 0; r < GRID_ROWS; r++) {
-    for (let c = 0; c < GRID_COLS; c++) {
-      if (room.board[r][c]) currentBoardIds.add(room.board[r][c].id);
-    }
-  }
-  for (const id of snapBoardIds) {
-    if (!currentBoardIds.has(id)) return true;
-  }
-  const snapSigs = new Set(
-    getBoardGroups(room.turnSnapshot.board).map((g) => g.tiles.map((t) => t.id).sort((a, b) => a - b).join(','))
-  );
-  const curOldSigs = new Set(
-    getBoardGroups(room.board)
-      .filter((g) => g.valid && g.tiles.every((t) => snapBoardIds.has(t.id)))
-      .map((g) => g.tiles.map((t) => t.id).sort((a, b) => a - b).join(','))
-  );
-  for (const sig of snapSigs) {
-    if (!curOldSigs.has(sig)) return true;
-  }
-  return false;
-}
-
-function handleTurnTimeout(room) {
-  if (room.handlingTimeout) return;
-  room.handlingTimeout = true;
-  try {
-    clearRoomTimers(room);
-    const player = room.players[room.currentPlayerIndex];
-    if (!player || room.phase !== 'playing') return;
-
-    const evalRes = evaluateTurnState(room);
-    if (evalRes.canConfirm) {
-      confirmTurnSuccess(room, { msg: `${player.name} 시간 종료 — 유효한 배치가 자동 확정되었습니다.`, tone: 'success' });
-      return;
-    }
-
-    if (!player.hasMelded) {
-      const hadChanges = hasBoardChangedFromSnapshot(room) || evalRes.playedCount > 0;
-      const damagedBoard = hadChanges && didDamageExistingBoard(room);
-      if (hadChanges && room.turnSnapshot) {
-        room.board = cloneBoard(room.turnSnapshot.board);
-        player.rack = cloneRack(room.turnSnapshot.rack);
-      }
-
-      const penaltyCount = damagedBoard ? 3 : 1;
-      let drawn = 0;
-      for (let i = 0; i < penaltyCount && room.pool.length > 0; i++) {
-        if (drawTileFromPool(room, player)) drawn++;
-      }
-
-      const msg = damagedBoard
-        ? `${player.name} 시간 초과! 기존 바닥 패를 훼손하여 원복 후 페널티 ${drawn}장을 받았습니다.`
-        : hadChanges
-          ? `${player.name} 시간 초과! 첫 등록 미완성/30점 미만 패를 자동 회수하고 ${drawn}장을 받았습니다.`
-          : `${player.name} 시간 초과! 강제로 타일 ${drawn}장을 받았습니다.`;
-
-      room.consecutivePasses++;
-      advanceToNextPlayer(room, { msg, tone: 'error' });
-      return;
-    }
-
-    const groups = getBoardGroups(room.board);
-    const hasInvalidGroup = groups.some((g) => !g.valid);
-    let keptMadeOnBoard = false;
-    let hasUnresolvableOldBreak = false;
-
-    if (hasInvalidGroup) {
-      for (const g of groups) {
-        if (!g.valid) {
-          if (g.tiles.every((t) => room.playedFromRackIds.has(t.id))) {
-            for (let c = g.startCol; c <= g.endCol; c++) {
-              const t = room.board[g.row][c];
-              if (t) {
-                room.board[g.row][c] = null;
-                addTileToRack(player, t);
-              }
-            }
-          } else {
-            hasUnresolvableOldBreak = true;
-          }
-        }
-      }
-      if (hasUnresolvableOldBreak) {
-        room.board = cloneBoard(room.turnSnapshot.board);
-        player.rack = cloneRack(room.turnSnapshot.rack);
-      } else {
-        keptMadeOnBoard = hasBoardChangedFromSnapshot(room);
-      }
-    } else {
-      keptMadeOnBoard = hasBoardChangedFromSnapshot(room);
-    }
-
-    const penalty = hasInvalidGroup ? 3 : 1;
-    let drawn = 0;
-    for (let i = 0; i < penalty && room.pool.length > 0; i++) {
-      if (drawTileFromPool(room, player)) drawn++;
-    }
-
-    const msg = hasInvalidGroup
-      ? `${player.name} 시간 초과! 미완성 패를 회수하고 페널티 ${drawn}장을 받았습니다.`
-      : keptMadeOnBoard
-        ? `${player.name} 시간 초과! 메이드 패는 유지되고 강제로 ${drawn}장을 받았습니다.`
-        : `${player.name} 시간 초과! 강제로 타일 ${drawn}장을 받았습니다.`;
-
-    room.consecutivePasses++;
-    advanceToNextPlayer(room, { msg, tone: 'error' });
-  } catch (err) {
-    console.error('[TimeoutError]', err);
-    if (room.phase === 'playing') {
-      advanceToNextPlayer(room);
-    }
-  } finally {
-    room.handlingTimeout = false;
-  }
-}
-
-function confirmTurnSuccess(room, toast = null) {
-  clearRoomTimers(room);
-  const player = room.players[room.currentPlayerIndex];
-  if (!player) return;
-
-  if (!player.hasMelded) player.hasMelded = true;
-  player.holdTurns = 0;
-  room.consecutivePasses = 0;
-  room.recentAITileIds = new Set();
-
-  if (getRackTiles(player).length === 0) {
-    triggerGameOver(room, player, `${player.name}님이 모든 타일을 가장 먼저 내려놓았습니다!`);
-    return;
-  }
-
-  advanceToNextPlayer(room, toast || { msg: `${player.name}님이 턴을 완료했습니다.`, tone: 'success' });
-}
-
-function advanceToNextPlayer(room, toast = null) {
-  clearRoomTimers(room);
-
-  if (room.finalRoundJustTriggered) {
-    room.finalRoundJustTriggered = false;
-    room.finalRoundTurnsLeft = room.players.length;
-    toast = {
-      msg: `더미 소진! 다음 사람부터 한 바퀴 돌아 마지막 카드를 뽑은 ${room.finalRoundTriggerName}님 차례가 끝나면 점수로 등수를 계산합니다.`,
-      tone: 'info',
-    };
-  } else if (room.finalRoundTurnsLeft !== null) {
-    room.finalRoundTurnsLeft--;
-    if (room.finalRoundTurnsLeft <= 0) {
-      finishGameByScore(room);
-      return;
-    }
-  }
-
-  // 더미가 비어 있고 모든 플레이어가 연속으로 패스한 교착 상태면 즉시 점수 정산
-  if (room.pool.length === 0 && room.consecutivePasses >= room.players.length) {
-    finishGameByScore(room);
-    return;
-  }
-
-  room.currentPlayerIndex = (room.currentPlayerIndex + 1) % room.players.length;
-  if (toast) {
-    io.to(room.code).emit('room:toast', toast);
-  }
-  startTurn(room);
-}
-
-function computeFinalScores(room, forcedWinnerSessionId = null) {
-  const entries = room.players.map((p) => ({
-    player: p,
-    rawSum: calcRackPenalty(p),
-    leftCount: getRackTiles(p).length,
+function placeConcreteSetsPreservingBoard(boardGroups, concreteSets) {
+  const newBoard = createEmptyBoard();
+
+  const origEntries = boardGroups.map((g, idx) => ({
+    idx,
+    row: g.row,
+    startCol: g.startCol,
+    tiles: g.tiles,
+    idSet: new Set(g.tiles.map((t) => t.id)),
+    used: false,
   }));
 
-  let winnerEntry;
-  if (forcedWinnerSessionId) {
-    winnerEntry = entries.find((e) => e.player.sessionId === forcedWinnerSessionId) || entries[0];
-  } else {
-    const sorted = [...entries].sort((a, b) => (a.rawSum !== b.rawSum ? a.rawSum - b.rawSum : a.leftCount - b.leftCount));
-    winnerEntry = sorted[0];
-  }
+  const tier1Exact = [];    // ID 구성이 완전히 동일한 기존 그룹 (제자리 고정)
+  const tier2Extended = []; // 기존 그룹에 타일이 붙거나 조커가 교체된 그룹 (제자리 확장 시도)
+  const tier3New = [];      // 새로 생성/재조합된 세트 (빈 공간에 배치)
 
-  const minSum = winnerEntry.rawSum;
-  let totalWinnerGain = 0;
+  for (const cs of concreteSets) {
+    const csIdSet = new Set(cs.map((t) => t.id));
 
-  const rows = entries.map((e) => {
-    const isWinner = e.player.sessionId === winnerEntry.player.sessionId;
-    if (isWinner) {
-      return {
-        name: e.player.name,
-        isAI: e.player.isAI,
-        isWinner: true,
-        rawSum: e.rawSum,
-        penalty: 0,
-        adjustedScore: 0,
-        leftCount: e.leftCount,
-      };
+    // 1. 완전 동일 그룹 매칭
+    const exactMatch = origEntries.find(
+      (oe) => !oe.used && oe.tiles.length === cs.length && oe.tiles.every((t) => csIdSet.has(t.id))
+    );
+    if (exactMatch) {
+      exactMatch.used = true;
+      tier1Exact.push({ tiles: exactMatch.tiles, row: exactMatch.row, col: exactMatch.startCol });
+      continue;
     }
-    const adjustedLoss = Math.max(0, e.rawSum - minSum);
-    totalWinnerGain += adjustedLoss;
-    return {
-      name: e.player.name,
-      isAI: e.player.isAI,
-      isWinner: false,
-      rawSum: e.rawSum,
-      penalty: adjustedLoss,
-      adjustedScore: -adjustedLoss,
-      leftCount: e.leftCount,
-    };
-  });
 
-  const winnerRow = rows.find((r) => r.isWinner);
-  if (winnerRow) winnerRow.adjustedScore = totalWinnerGain;
-
-  rows.sort((a, b) => (a.isWinner !== b.isWinner ? (a.isWinner ? -1 : 1) : b.adjustedScore - a.adjustedScore));
-
-  let currentRank = 1;
-  rows.forEach((r, idx) => {
-    if (idx > 0 && r.adjustedScore < rows[idx - 1].adjustedScore) {
-      currentRank = idx + 1;
-    }
-    r.rank = currentRank;
-  });
-
-  return {
-    winner: winnerEntry.player,
-    minSum,
-    totalLoserPenalty: totalWinnerGain,
-    rows,
-  };
-}
-
-function finishGameByScore(room) {
-  const result = computeFinalScores(room, null);
-  const subtitle = result.minSum > 0
-    ? `파이널 라운드 종료! 최저 합계 ${result.minSum}점을 0점으로 보정(+${result.minSum})하여 정산했습니다.`
-    : '파이널 라운드 종료! 남은 패 합계가 가장 적은 플레이어가 승리했습니다.';
-  triggerGameOver(room, result.winner, subtitle, result);
-}
-
-function triggerGameOver(room, winner, subtitle, precomputed = null) {
-  clearRoomTimers(room);
-  room.phase = 'gameover';
-  room.finalRoundJustTriggered = false;
-  room.finalRoundTurnsLeft = null;
-
-  const result = precomputed || computeFinalScores(room, winner.sessionId);
-
-  room.gameOverData = {
-    winnerName: result.winner.name,
-    winnerSessionId: result.winner.sessionId,
-    subtitle,
-    minSum: result.minSum,
-    totalLoserPenalty: result.totalLoserPenalty,
-    rows: result.rows,
-  };
-
-  broadcastRoom(room);
-}
-
-// ==================== GRANDMASTER AI ENGINE ====================
-// 1. 조커패 최대한 보존 (즉시 승리/비상 상황 외 손패 조커 차단, 바닥 조커 스틸 우선)
-// 2. 메이드된 패 보관 후 한방 투하 (초중반 잠복 -> 다량 투하 또는 승리 피니시)
-// 3. MRV(최소 잔여 값) 기반 다중 재조합 + 빠른 확장 기준선 + 사석 우선 제거
-const JOKER_TYPE = 52;
-
-function tileToType(tile) {
-  if (tile.isJoker) return JOKER_TYPE;
-  return COLOR_ORDER[tile.color] * 13 + (tile.num - 1);
-}
-
-function isAreaFreeWithGap(board, row, col, len) {
-  if (row < 0 || row >= GRID_ROWS || col < 0 || col + len > GRID_COLS) return false;
-  if (col > 0 && board[row][col - 1]) return false;
-  if (col + len < GRID_COLS && board[row][col + len]) return false;
-  for (let i = 0; i < len; i++) {
-    if (board[row][col + i]) return false;
-  }
-  return true;
-}
-
-function findEmptySpotOnBoard(board, len) {
-  const prefRow = Math.floor(GRID_ROWS / 2);
-  const prefCol = Math.floor((GRID_COLS - len) / 2);
-  let bestSpot = null;
-  let bestDist = Infinity;
-
-  for (let r = 0; r < GRID_ROWS; r++) {
-    for (let c = 0; c <= GRID_COLS - len; c++) {
-      if (!isAreaFreeWithGap(board, r, c, len)) continue;
-      const dist = Math.hypot(c - prefCol, (r - prefRow) * 2.2);
-      if (dist < bestDist) {
-        bestDist = dist;
-        bestSpot = { row: r, col: c };
+    // 2. 기존 그룹 확장 / 조커 스왑 매칭 (기존 타일 대부분이 유지된 경우)
+    let bestMatch = null;
+    let bestOverlap = 0;
+    for (const oe of origEntries) {
+      if (oe.used) continue;
+      let overlap = 0;
+      for (const t of oe.tiles) {
+        if (csIdSet.has(t.id)) overlap++;
+      }
+      const minRequired = oe.tiles.some((t) => t.isJoker) ? oe.tiles.length - 1 : oe.tiles.length;
+      if (overlap >= minRequired && overlap > bestOverlap) {
+        bestOverlap = overlap;
+        bestMatch = oe;
       }
     }
+
+    if (bestMatch) {
+      bestMatch.used = true;
+      tier2Extended.push({ tiles: cs, orig: bestMatch });
+    } else {
+      tier3New.push(cs);
+    }
   }
-  return bestSpot;
-}
 
-function packGroupsCleanlyOnBoard(groupsTilesList) {
-  const board = createEmptyBoard();
-  const sorted = [...groupsTilesList].sort((a, b) => b.length - a.length);
-  const rowCursors = Array(GRID_ROWS).fill(0);
+  // Tier 1: 기존 위치 그대로 고정 배치
+  for (const item of tier1Exact) {
+    if (isAreaFreeWithGap(newBoard, item.row, item.col, item.tiles.length)) {
+      for (let i = 0; i < item.tiles.length; i++) {
+        newBoard[item.row][item.col + i] = item.tiles[i];
+      }
+    } else {
+      tier3New.push(item.tiles);
+    }
+  }
 
-  for (const g of sorted) {
-    let placed = false;
-    for (let r = 0; r < GRID_ROWS; r++) {
-      const c = rowCursors[r];
-      if (c + g.length <= GRID_COLS) {
-        for (let i = 0; i < g.length; i++) board[r][c + i] = g[i];
-        rowCursors[r] = c + g.length + 1;
-        placed = true;
-        break;
+  // Tier 2: 기존 그룹을 원래 위치에서 좌/우 확장 배치 (주변 간격 여유 있을 때만)
+  for (const item of tier2Extended) {
+    const { tiles, orig } = item;
+    const csIdSet = new Set(tiles.map((t) => t.id));
+    let targetCol = orig.startCol;
+
+    const check = validateSet(tiles);
+    if (check.type === 'run') {
+      const firstOrigIdx = orig.tiles.findIndex((t) => csIdSet.has(t.id));
+      if (firstOrigIdx !== -1) {
+        const csIdx = tiles.findIndex((t) => t.id === orig.tiles[firstOrigIdx].id);
+        if (csIdx !== -1) {
+          targetCol = orig.startCol + firstOrigIdx - csIdx;
+        }
       }
     }
-    if (!placed) {
-      const spot = findEmptySpotOnBoard(board, g.length);
-      if (!spot) return null;
-      for (let i = 0; i < g.length; i++) board[spot.row][spot.col + i] = g[i];
-    }
-  }
-  return board;
-}
 
-function layoutRecombinedBoard(untouchedGroups, newSets) {
-  const board = createEmptyBoard();
-  for (const g of untouchedGroups) {
-    for (let i = 0; i < g.tiles.length; i++) {
-      board[g.row][g.startCol + i] = g.tiles[i];
+    if (isAreaFreeWithGap(newBoard, orig.row, targetCol, tiles.length)) {
+      for (let i = 0; i < tiles.length; i++) {
+        newBoard[orig.row][targetCol + i] = tiles[i];
+      }
+    } else if (
+      targetCol !== orig.startCol &&
+      isAreaFreeWithGap(newBoard, orig.row, orig.startCol, tiles.length)
+    ) {
+      for (let i = 0; i < tiles.length; i++) {
+        newBoard[orig.row][orig.startCol + i] = tiles[i];
+      }
+    } else {
+      tier3New.push(tiles);
     }
   }
-  let allFit = true;
-  for (const tiles of newSets) {
-    const spot = findEmptySpotOnBoard(board, tiles.length);
+
+  // Tier 3: 새로 생성되거나 제자리 확장이 막힌 세트만 빈 공간에 배치
+  for (const tiles of tier3New) {
+    const spot = findEmptySpotOnBoard(newBoard, tiles.length);
     if (!spot) {
-      allFit = false;
-      break;
+      // 보드가 너무 꽉 차서 도저히 빈 자리가 없을 때만 최후의 수단으로 전체 재정렬
+      return packGroupsCleanlyOnBoard(concreteSets);
     }
     for (let i = 0; i < tiles.length; i++) {
-      board[spot.row][spot.col + i] = tiles[i];
+      newBoard[spot.row][spot.col + i] = tiles[i];
     }
   }
-  if (allFit) return board;
-  const allGroups = [...untouchedGroups.map((g) => g.tiles), ...newSets];
-  return packGroupsCleanlyOnBoard(allGroups);
+
+  return newBoard;
 }
 
 function getSetMetaFromTiles(tiles) {
@@ -1128,7 +220,6 @@ function generateSetsContainingType(t, avail, allowJokerSub = false) {
     if (jokersNeeded <= availJokers && jokersNeeded <= 1) {
       pushUnique({ kind: 'group', num, types, points: num * 3, jokers: jokersNeeded });
     }
-    // 바닥 조커 스왑/재구성을 위한 1-조커 대체 그룹
     if (allowJokerSub && availJokers > 0 && jokersNeeded === 0) {
       pushUnique({ kind: 'group', num, types: [t, cA, JOKER_TYPE], points: num * 3, jokers: 1 });
       pushUnique({ kind: 'group', num, types: [t, JOKER_TYPE, cB], points: num * 3, jokers: 1 });
@@ -1160,7 +251,6 @@ function generateSetsContainingType(t, avail, allowJokerSub = false) {
       if (nonJokers >= 2 && jokersNeeded <= availJokers && jokersNeeded <= maxJ) {
         pushUnique({ kind: 'run', colorIdx, start, len, types, points: pts, jokers: jokersNeeded });
       }
-      // 바닥 조커 보존/이동을 위한 1-조커 대체 런 (3~4장)
       if (allowJokerSub && availJokers > 0 && jokersNeeded === 0 && len <= 4) {
         for (let k = 0; k < len; k++) {
           if (types[k] === t) continue;
@@ -1350,13 +440,11 @@ function solvePureSetsOnOpt(remOpt, allowRackJoker, timeBudgetMs = 20) {
   return best;
 }
 
-function extendSetsAndAppendPure(baseMetas, remOpt, allowRackJoker) {
-  const sets = baseMetas.map((s) => ({ ...s, types: [...s.types] }));
+function extendMetaListWithRack(sets, remOpt) {
   let extraCount = 0;
   let extraPts = 0;
-  let extraJokers = 0;
+  const extensions = sets.map(() => ({ left: [], right: [] }));
 
-  // 1. 기존/신규 세트에 손패 일반 타일 붙이기 (반복 확장)
   let extended = true;
   while (extended) {
     extended = false;
@@ -1374,6 +462,7 @@ function extendSetsAndAppendPure(baseMetas, remOpt, allowRackJoker) {
             remOpt[tp]--;
             s.types.push(tp);
             s.points += s.num;
+            extensions[i].right.push(tp);
             extraCount++;
             extraPts += s.num;
             extended = true;
@@ -1389,6 +478,7 @@ function extendSetsAndAppendPure(baseMetas, remOpt, allowRackJoker) {
             s.len++;
             s.types.push(rightTp);
             s.points += nVal;
+            extensions[i].right.push(rightTp);
             extraCount++;
             extraPts += nVal;
             extended = true;
@@ -1404,6 +494,7 @@ function extendSetsAndAppendPure(baseMetas, remOpt, allowRackJoker) {
             s.len++;
             s.types.unshift(leftTp);
             s.points += nVal;
+            extensions[i].left.unshift(leftTp);
             extraCount++;
             extraPts += nVal;
             extended = true;
@@ -1414,60 +505,55 @@ function extendSetsAndAppendPure(baseMetas, remOpt, allowRackJoker) {
     }
   }
 
-  // 2. 남은 손패로 순수 세트 조합
-  const pureRes = solvePureSetsOnOpt(remOpt, allowRackJoker, 18);
-  if (pureRes.count > 0) {
-    for (const s of pureRes.sets) {
-      for (const tp of s.types) remOpt[tp]--;
-      sets.push({ ...s, types: [...s.types] });
-    }
-    extraCount += pureRes.count;
-    extraPts += pureRes.pts;
-    extraJokers += pureRes.jokers;
-  }
+  return { extraCount, extraPts, extensions };
+}
 
-  // 3. 손패에 조커만 남아 즉시 승리 가능한 경우에만 조커 붙이기 허용
-  if (allowRackJoker && remOpt[JOKER_TYPE] > 0) {
-    let remTotal = 0;
-    for (let i = 0; i < 53; i++) remTotal += remOpt[i];
-    if (remTotal === remOpt[JOKER_TYPE]) {
-      for (let i = 0; i < sets.length && remOpt[JOKER_TYPE] > 0; i++) {
-        const s = sets[i];
-        if (s.kind === 'group' && s.types.length < 4) {
-          remOpt[JOKER_TYPE]--;
-          s.types.push(JOKER_TYPE);
-          s.points += s.num;
-          s.jokers++;
-          extraCount++;
-          extraPts += s.num;
-          extraJokers++;
-        } else if (s.kind === 'run' && s.start + s.len <= 13) {
-          remOpt[JOKER_TYPE]--;
-          const nVal = s.start + s.len;
-          s.len++;
-          s.types.push(JOKER_TYPE);
-          s.points += nVal;
-          s.jokers++;
-          extraCount++;
-          extraPts += nVal;
-          extraJokers++;
-        } else if (s.kind === 'run' && s.start > 1) {
-          remOpt[JOKER_TYPE]--;
-          const nVal = s.start - 1;
-          s.start = nVal;
-          s.len++;
-          s.types.unshift(JOKER_TYPE);
-          s.points += nVal;
-          s.jokers++;
-          extraCount++;
-          extraPts += nVal;
-          extraJokers++;
-        }
-      }
+function appendRackJokerIfWinning(sets, extensions, remOpt, allowRackJoker) {
+  if (!allowRackJoker || remOpt[JOKER_TYPE] <= 0) return { count: 0, pts: 0, jokers: 0 };
+  let remTotal = 0;
+  for (let i = 0; i < 53; i++) remTotal += remOpt[i];
+  if (remTotal !== remOpt[JOKER_TYPE]) return { count: 0, pts: 0, jokers: 0 };
+
+  let count = 0;
+  let pts = 0;
+  let jokers = 0;
+  for (let i = 0; i < sets.length && remOpt[JOKER_TYPE] > 0; i++) {
+    const s = sets[i];
+    if (s.kind === 'group' && s.types.length < 4) {
+      remOpt[JOKER_TYPE]--;
+      s.types.push(JOKER_TYPE);
+      s.points += s.num;
+      s.jokers++;
+      if (extensions) extensions[i].right.push(JOKER_TYPE);
+      count++;
+      pts += s.num;
+      jokers++;
+    } else if (s.kind === 'run' && s.start + s.len <= 13) {
+      remOpt[JOKER_TYPE]--;
+      const nVal = s.start + s.len;
+      s.len++;
+      s.types.push(JOKER_TYPE);
+      s.points += nVal;
+      s.jokers++;
+      if (extensions) extensions[i].right.push(JOKER_TYPE);
+      count++;
+      pts += nVal;
+      jokers++;
+    } else if (s.kind === 'run' && s.start > 1) {
+      remOpt[JOKER_TYPE]--;
+      const nVal = s.start - 1;
+      s.start = nVal;
+      s.len++;
+      s.types.unshift(JOKER_TYPE);
+      s.points += nVal;
+      s.jokers++;
+      if (extensions) extensions[i].left.unshift(JOKER_TYPE);
+      count++;
+      pts += nVal;
+      jokers++;
     }
   }
-
-  return { sets, extraCount, extraPts, extraJokers };
+  return { count, pts, jokers };
 }
 
 function solveFastBaseline(boardGroups, rackTiles, allowRackJoker) {
@@ -1480,9 +566,9 @@ function solveFastBaseline(boardGroups, rackTiles, allowRackJoker) {
     opt[tileToType(t)]++;
   }
 
-  // 바닥 조커 교체(스틸) 시도: 3~4그룹(색 확정 가능 시) 또는 런의 조커를 내 타일로 대체해 새 세트 생성
+  // 바닥 조커 교체(스틸) 시도
   let stolenBoardJokers = 0;
-  const swapHistory = [];
+  const swapHistory = new Map(); // boardIdx -> { jIdx, neededTp, prevTypes }
   for (let i = 0; i < boardMetas.length; i++) {
     const m = boardMetas[i];
     if (m.jokers !== 1) continue;
@@ -1498,7 +584,7 @@ function solveFastBaseline(boardGroups, rackTiles, allowRackJoker) {
           m.types[jIdx] = neededTp;
           m.jokers = 0;
           stolenBoardJokers++;
-          swapHistory.push({ idx: i, prevTypes, neededTp });
+          swapHistory.set(i, { jIdx, neededTp, prevTypes });
         }
       }
     } else if (m.kind === 'group' && m.types.length === 4) {
@@ -1517,78 +603,112 @@ function solveFastBaseline(boardGroups, rackTiles, allowRackJoker) {
           m.types[jIdx] = neededTp;
           m.jokers = 0;
           stolenBoardJokers++;
-          swapHistory.push({ idx: i, prevTypes, neededTp });
+          swapHistory.set(i, { jIdx, neededTp, prevTypes });
           break;
         }
       }
     }
   }
 
-  // 스틸한 바닥 조커는 반드시 다시 보드에 놓아야 합법 (allowRackJoker 임시 true로 순수 조합 시도 후 소진 검증)
-  let res;
-  if (stolenBoardJokers > 0) {
-    const tmpOpt = new Int8Array(opt);
-    res = extendSetsAndAppendPure(boardMetas, tmpOpt, true);
-    const remainingJokers = tmpOpt[JOKER_TYPE];
-    const rackJokers = allowRackJoker ? rackTiles.filter((t) => t.isJoker).length : 0;
-    // 스틸한 바닥 조커가 보드에 100% 재투입되지 못했으면 스틸 롤백
-    if (remainingJokers > rackJokers) {
-      for (const sw of swapHistory) {
-        boardMetas[sw.idx].types = sw.prevTypes;
-        boardMetas[sw.idx].jokers = 1;
-        opt[sw.neededTp]++;
-        opt[JOKER_TYPE]--;
-      }
-      stolenBoardJokers = 0;
-      res = extendSetsAndAppendPure(boardMetas, new Int8Array(opt), allowRackJoker);
-    } else {
-      // 실제 소모된 손패 조커 수 보정 (스틸한 조커는 손패 조커가 아님)
-      res.extraJokers = Math.max(0, res.extraJokers - stolenBoardJokers);
-      res.extraCount = res.extraCount + stolenBoardJokers - stolenBoardJokers; // 순수 손패 소모량 유지
-      // 정확한 손패 소모량 재계산
-      let usedRackCnt = 0;
-      let usedRackPts = 0;
-      for (let tp = 0; tp < 52; tp++) {
-        const diff = (rackTiles.filter((t) => !t.isJoker && tileToType(t) === tp).length) - tmpOpt[tp];
-        if (diff > 0) {
-          usedRackCnt += diff;
-          usedRackPts += diff * ((tp % 13) + 1);
-        }
-      }
-      const origRackJ = allowRackJoker ? rackTiles.filter((t) => t.isJoker).length : 0;
-      const usedRackJ = Math.max(0, origRackJ - tmpOpt[JOKER_TYPE]);
-      usedRackCnt += usedRackJ;
-      res.extraCount = usedRackCnt;
-      res.extraPts = usedRackPts;
-      res.extraJokers = usedRackJ;
-      res.remOpt = tmpOpt;
+  let tmpOpt = new Int8Array(opt);
+  let workingMetas = boardMetas.map((m) => ({ ...m, types: [...m.types] }));
+  let extRes = extendMetaListWithRack(workingMetas, tmpOpt);
+  let pureRes = solvePureSetsOnOpt(tmpOpt, stolenBoardJokers > 0 || allowRackJoker, 18);
+  for (const s of pureRes.sets) {
+    for (const tp of s.types) tmpOpt[tp]--;
+  }
+  const jWinRes = appendRackJokerIfWinning(workingMetas, extRes.extensions, tmpOpt, allowRackJoker);
+
+  const rackJokersTotal = allowRackJoker ? rackTiles.filter((t) => t.isJoker).length : 0;
+  if (stolenBoardJokers > 0 && tmpOpt[JOKER_TYPE] > rackJokersTotal) {
+    // 스틸한 바닥 조커가 보드로 재투입되지 못했으면 스틸 롤백
+    for (const [idx, sw] of swapHistory.entries()) {
+      boardMetas[idx].types = sw.prevTypes;
+      boardMetas[idx].jokers = 1;
+      opt[sw.neededTp]++;
+      opt[JOKER_TYPE]--;
     }
-  } else {
-    const tmpOpt = new Int8Array(opt);
-    res = extendSetsAndAppendPure(boardMetas, tmpOpt, allowRackJoker);
-    res.remOpt = tmpOpt;
+    swapHistory.clear();
+    stolenBoardJokers = 0;
+
+    tmpOpt = new Int8Array(opt);
+    workingMetas = boardMetas.map((m) => ({ ...m, types: [...m.types] }));
+    extRes = extendMetaListWithRack(workingMetas, tmpOpt);
+    pureRes = solvePureSetsOnOpt(tmpOpt, allowRackJoker, 18);
+    for (const s of pureRes.sets) {
+      for (const tp of s.types) tmpOpt[tp]--;
+    }
+    appendRackJokerIfWinning(workingMetas, extRes.extensions, tmpOpt, allowRackJoker);
   }
 
-  if (res.extraCount <= 0) return null;
+  // 실제 손패 소모량 계산
+  const origRackCounts = new Int8Array(53);
+  for (const t of rackTiles) {
+    if (!allowRackJoker && t.isJoker) continue;
+    origRackCounts[tileToType(t)]++;
+  }
+  let usedRackCount = 0;
+  let usedRackPts = 0;
+  for (let tp = 0; tp < 52; tp++) {
+    const diff = origRackCounts[tp] - tmpOpt[tp];
+    if (diff > 0) {
+      usedRackCount += diff;
+      usedRackPts += diff * ((tp % 13) + 1);
+    }
+  }
+  const usedRackJokers = Math.max(0, origRackCounts[JOKER_TYPE] - tmpOpt[JOKER_TYPE]);
+  usedRackCount += usedRackJokers;
 
-  // boardMetas -> concrete board construction
-  const boardPools = Array.from({ length: 53 }, () => []);
+  if (usedRackCount <= 0) return null;
+
   const rackPools = Array.from({ length: 53 }, () => []);
-  for (const g of boardGroups) {
-    for (const t of g.tiles) boardPools[tileToType(t)].push(t);
-  }
   for (const t of rackTiles) {
     if (!allowRackJoker && t.isJoker) continue;
     rackPools[tileToType(t)].push(t);
   }
 
+  const freedBoardJokerTiles = [];
   const concreteSets = [];
   const usedRackIds = new Set();
-  for (const s of res.sets) {
+
+  for (let i = 0; i < boardGroups.length; i++) {
+    const origTiles = [...boardGroups[i].tiles];
+    if (swapHistory.has(i)) {
+      const sw = swapHistory.get(i);
+      freedBoardJokerTiles.push(origTiles[sw.jIdx]);
+      const repTile = rackPools[sw.neededTp].pop();
+      if (!repTile) return null;
+      usedRackIds.add(repTile.id);
+      origTiles[sw.jIdx] = repTile;
+    }
+
+    const ext = extRes.extensions[i];
+    const leftTiles = [];
+    for (const tp of ext.left) {
+      const obj = rackPools[tp].pop();
+      if (!obj) return null;
+      usedRackIds.add(obj.id);
+      leftTiles.push(obj);
+    }
+    const rightTiles = [];
+    for (const tp of ext.right) {
+      const obj = rackPools[tp].pop();
+      if (!obj) return null;
+      usedRackIds.add(obj.id);
+      rightTiles.push(obj);
+    }
+    const finalTiles = [...leftTiles, ...origTiles, ...rightTiles];
+    if (!validateSet(finalTiles).valid) return null;
+    concreteSets.push(finalTiles);
+  }
+
+  for (const s of pureRes.sets) {
     const tiles = [];
     for (const tp of s.types) {
-      let obj = boardPools[tp].pop();
-      if (!obj) {
+      let obj = null;
+      if (tp === JOKER_TYPE && freedBoardJokerTiles.length > 0) {
+        obj = freedBoardJokerTiles.pop();
+      } else {
         obj = rackPools[tp].pop();
         if (!obj) return null;
         usedRackIds.add(obj.id);
@@ -1599,25 +719,23 @@ function solveFastBaseline(boardGroups, rackTiles, allowRackJoker) {
     concreteSets.push(tiles);
   }
 
-  for (let i = 0; i < 53; i++) {
-    if (boardPools[i].length > 0) return null;
-  }
+  if (freedBoardJokerTiles.length > 0) return null;
   if (usedRackIds.size === 0) return null;
 
-  const nextBoard = packGroupsCleanlyOnBoard(concreteSets);
+  const nextBoard = placeConcreteSetsPreservingBoard(boardGroups, concreteSets);
   if (!nextBoard) return null;
   if (!getBoardGroups(nextBoard).every((g) => g.valid)) return null;
 
   const isWin = usedRackIds.size === rackTiles.length;
-  const keepSynergy = res.remOpt ? calcRackKeepSynergy(res.remOpt) : 0;
-  const score = (isWin ? 1000000 : 0) + usedRackIds.size * 200 + res.extraPts * 3 + keepSynergy - res.extraJokers * 350;
+  const keepSynergy = calcRackKeepSynergy(tmpOpt);
+  const score = (isWin ? 1000000 : 0) + usedRackIds.size * 200 + usedRackPts * 3 + keepSynergy - usedRackJokers * 350;
 
   return {
     nextBoard,
     usedRackIds,
     usedCount: usedRackIds.size,
-    usedPoints: res.extraPts,
-    usedRackJokers: res.extraJokers,
+    usedPoints: usedRackPts,
+    usedRackJokers,
     isWin,
     recombined: stolenBoardJokers > 0,
     score,
@@ -1659,7 +777,8 @@ function solveRecombinationScope(boardGroups, rackTiles, allowRackJoker, maxActi
     else untouchedGroups.push(g);
   });
 
-  const untouchedMetas = untouchedGroups.map((g) => getSetMetaFromTiles(g.tiles)).filter(Boolean);
+  const untouchedMetas = untouchedGroups.map((g) => getSetMetaFromTiles(g.tiles));
+  if (untouchedMetas.some((m) => !m)) return null;
   const activeBoardTiles = activeGroups.flatMap((g) => g.tiles);
 
   const req = new Int8Array(53);
@@ -1695,13 +814,24 @@ function solveRecombinationScope(boardGroups, rackTiles, allowRackJoker, maxActi
 
   function evaluateSolution(usedRackCount, usedRackPts, usedRackJokers) {
     const remOpt = new Int8Array(opt);
-    const combinedMetas = [...currentSets, ...untouchedMetas];
-    const finalized = extendSetsAndAppendPure(combinedMetas, remOpt, allowRackJoker);
-    const totalUsed = usedRackCount + finalized.extraCount;
+    const activeCopy = currentSets.map((s) => ({ ...s, types: [...s.types] }));
+    const activeExt = extendMetaListWithRack(activeCopy, remOpt);
+
+    const untouchedCopy = untouchedMetas.map((m) => ({ ...m, types: [...m.types] }));
+    const untouchedExt = extendMetaListWithRack(untouchedCopy, remOpt);
+
+    const pureRes = solvePureSetsOnOpt(remOpt, allowRackJoker, 14);
+    for (const s of pureRes.sets) {
+      for (const tp of s.types) remOpt[tp]--;
+    }
+
+    const jWin = appendRackJokerIfWinning(activeCopy, activeExt.extensions, remOpt, allowRackJoker);
+
+    const totalUsed = usedRackCount + activeExt.extraCount + untouchedExt.extraCount + pureRes.count + jWin.count;
     if (totalUsed <= 0) return;
 
-    const totalPts = usedRackPts + finalized.extraPts;
-    const totalRackJokers = usedRackJokers + finalized.extraJokers;
+    const totalPts = usedRackPts + activeExt.extraPts + untouchedExt.extraPts + pureRes.pts + jWin.pts;
+    const totalRackJokers = usedRackJokers + pureRes.jokers + jWin.jokers;
     const isWin = totalUsed === totalRack;
     const keepSynergy = calcRackKeepSynergy(remOpt);
     const score = (isWin ? 1000000 : 0) + totalUsed * 200 + totalPts * 3 + keepSynergy - totalRackJokers * 350;
@@ -1709,7 +839,9 @@ function solveRecombinationScope(boardGroups, rackTiles, allowRackJoker, maxActi
     if (score > bestScore) {
       bestScore = score;
       best = {
-        sets: finalized.sets,
+        activeSets: activeCopy,
+        untouchedExtensions: untouchedExt.extensions,
+        pureSets: pureRes.sets,
         rackTilesUsed: totalUsed,
         usedPoints: totalPts,
         usedRackJokers: totalRackJokers,
@@ -1725,7 +857,6 @@ function solveRecombinationScope(boardGroups, rackTiles, allowRackJoker, maxActi
     if (Date.now() > deadline) return;
     if (best && best.isWin && best.usedRackJokers === 0) return;
 
-    // MRV (Minimum Remaining Values): 선택지가 가장 적은 필수 보드 타일 먼저 선택 + 불가능 분기 즉시 가지치기
     let targetType = -1;
     let bestCands = null;
     let minCandCount = Infinity;
@@ -1733,7 +864,7 @@ function solveRecombinationScope(boardGroups, rackTiles, allowRackJoker, maxActi
     for (let tp = 0; tp < 52; tp++) {
       if (req[tp] <= 0) continue;
       const cands = generateSetsContainingType(tp, avail, allowJokerSub);
-      if (cands.length === 0) return; // 가지치기: 이 보드 타일을 소화할 세트가 없음
+      if (cands.length === 0) return;
       if (cands.length < minCandCount) {
         minCandCount = cands.length;
         targetType = tp;
@@ -1814,10 +945,10 @@ function solveRecombinationScope(boardGroups, rackTiles, allowRackJoker, maxActi
   dfs(0, 0, 0);
   if (!best) return null;
 
-  const boardPools = Array.from({ length: 53 }, () => []);
+  const activeBoardPools = Array.from({ length: 53 }, () => []);
   const rackPools = Array.from({ length: 53 }, () => []);
-  for (const g of boardGroups) {
-    for (const t of g.tiles) boardPools[tileToType(t)].push(t);
+  for (const g of activeGroups) {
+    for (const t of g.tiles) activeBoardPools[tileToType(t)].push(t);
   }
   for (const t of rackTiles) {
     if (!allowRackJoker && t.isJoker) continue;
@@ -1827,10 +958,11 @@ function solveRecombinationScope(boardGroups, rackTiles, allowRackJoker, maxActi
   const concreteSets = [];
   const usedRackIds = new Set();
 
-  for (const s of best.sets) {
+  // 1. 재조합된 activeSets + pureSets 실체화
+  for (const s of [...best.activeSets, ...best.pureSets]) {
     const tiles = [];
     for (const tp of s.types) {
-      let obj = boardPools[tp].pop();
+      let obj = activeBoardPools[tp].pop();
       if (!obj) {
         obj = rackPools[tp].pop();
         if (!obj) return null;
@@ -1843,11 +975,34 @@ function solveRecombinationScope(boardGroups, rackTiles, allowRackJoker, maxActi
   }
 
   for (let i = 0; i < 53; i++) {
-    if (boardPools[i].length > 0) return null;
+    if (activeBoardPools[i].length > 0) return null;
   }
+
+  // 2. untouchedGroups는 원래 타일 객체 그대로 유지하고 확장분만 추가
+  for (let i = 0; i < untouchedGroups.length; i++) {
+    const ext = best.untouchedExtensions[i];
+    const leftTiles = [];
+    for (const tp of ext.left) {
+      const obj = rackPools[tp].pop();
+      if (!obj) return null;
+      usedRackIds.add(obj.id);
+      leftTiles.push(obj);
+    }
+    const rightTiles = [];
+    for (const tp of ext.right) {
+      const obj = rackPools[tp].pop();
+      if (!obj) return null;
+      usedRackIds.add(obj.id);
+      rightTiles.push(obj);
+    }
+    const finalTiles = [...leftTiles, ...untouchedGroups[i].tiles, ...rightTiles];
+    if (!validateSet(finalTiles).valid) return null;
+    concreteSets.push(finalTiles);
+  }
+
   if (usedRackIds.size === 0) return null;
 
-  const nextBoard = packGroupsCleanlyOnBoard(concreteSets);
+  const nextBoard = placeConcreteSetsPreservingBoard(boardGroups, concreteSets);
   if (!nextBoard) return null;
   if (!getBoardGroups(nextBoard).every((g) => g.valid)) return null;
 
@@ -1883,897 +1038,3 @@ function solveRecombinationPro(boardGroups, rackTiles, allowRackJoker) {
   candidates.sort((a, b) => b.score - a.score);
   return candidates[0];
 }
-
-function getOpponentThreatInfo(room, ai) {
-  let minOpponentTiles = Infinity;
-  let anyOpponentMelded = false;
-  for (const p of room.players) {
-    if (p.sessionId === ai.sessionId) continue;
-    const cnt = getRackTiles(p).length;
-    if (cnt < minOpponentTiles) minOpponentTiles = cnt;
-    if (p.hasMelded) anyOpponentMelded = true;
-  }
-  return {
-    minOpponentTiles,
-    anyOpponentMelded,
-    poolCount: room.pool.length,
-    isFinalRound: room.finalRoundTurnsLeft !== null,
-  };
-}
-
-function executeAITurn(room) {
-  const ai = room.players[room.currentPlayerIndex];
-  if (!ai || room.phase !== 'playing') return;
-  if (!ai.isAI && !ai.hasLeft && ai.connected) return;
-
-  const actorLabel = ai.isAI ? ai.name : `${ai.name}(🤖 AI대리)`;
-  const rackTiles = getRackTiles(ai);
-  const threat = getOpponentThreatInfo(room, ai);
-  const hasRackJoker = rackTiles.some((t) => t.isJoker);
-  const isEmergency = threat.minOpponentTiles <= 4 || threat.poolCount <= 8 || threat.isFinalRound;
-
-  if (!ai.hasMelded) {
-    // 1. 손패 조커 없이 첫 등록 탐색 우선
-    let meld = solveInitialMeldInternal(rackTiles, false, 45);
-    // 2. 조커를 포함한 탐색은 승리 가능하거나 비상 상황일 때만 허용
-    if ((!meld || !meld.isWin) && hasRackJoker) {
-      const meldWithJoker = solveInitialMeldInternal(rackTiles, true, 45);
-      if (meldWithJoker) {
-        if (meldWithJoker.isWin) {
-          meld = meldWithJoker;
-        } else if (!meld && (isEmergency || (threat.minOpponentTiles <= 6 && meldWithJoker.points >= 40))) {
-          meld = meldWithJoker;
-        }
-      }
-    }
-
-    if (meld && meld.sets.length > 0) {
-      const remainingAfter = rackTiles.length - meld.tilesUsed;
-      // 메이드된 패 보관 전략: 승리/임박/대량 투하/위협 상황이 아니면 3~5장 소규모 첫 등록은 보류해 정보·재료 차단
-      const shouldPlayMeld =
-        meld.isWin ||
-        remainingAfter <= 4 ||
-        meld.tilesUsed >= 7 ||
-        threat.minOpponentTiles <= 6 ||
-        (threat.anyOpponentMelded && threat.minOpponentTiles <= 8) ||
-        threat.poolCount <= 12 ||
-        threat.isFinalRound ||
-        rackTiles.length >= 16;
-
-      if (shouldPlayMeld) {
-        const simBoard = cloneBoard(room.board);
-        const steps = [];
-        let ok = true;
-
-        for (const tiles of meld.sets) {
-          const spot = findEmptySpotOnBoard(simBoard, tiles.length);
-          if (!spot) {
-            ok = false;
-            break;
-          }
-          for (let i = 0; i < tiles.length; i++) {
-            simBoard[spot.row][spot.col + i] = tiles[i];
-          }
-          steps.push({ row: spot.row, col: spot.col, tiles });
-        }
-
-        if (ok && steps.length > 0) {
-          if (room.timerInterval) {
-            clearInterval(room.timerInterval);
-            room.timerInterval = null;
-          }
-          ai.holdTurns = 0;
-          room.aiStepTimeouts = [];
-          steps.forEach((step, idx) => {
-            const tId = setTimeout(() => {
-              if (room.phase !== 'playing' || room.players[room.currentPlayerIndex] !== ai) return;
-              const stepIds = new Set();
-              for (let i = 0; i < step.tiles.length; i++) {
-                room.board[step.row][step.col + i] = step.tiles[i];
-                stepIds.add(step.tiles[i].id);
-              }
-              ai.rack = ai.rack.map((t) => (t && stepIds.has(t.id) ? null : t));
-              room.recentAITileIds = stepIds;
-              broadcastRoom(room);
-            }, idx * 500);
-            room.aiStepTimeouts.push(tId);
-          });
-
-          const finishId = setTimeout(() => {
-            if (room.phase !== 'playing' || room.players[room.currentPlayerIndex] !== ai) return;
-            ai.hasMelded = true;
-            room.consecutivePasses = 0;
-            if (getRackTiles(ai).length === 0) {
-              triggerGameOver(room, ai, `${actorLabel} 승리!`);
-              return;
-            }
-            advanceToNextPlayer(room, { msg: `${actorLabel}님이 ${meld.points}점으로 첫 등록했습니다! 🧠`, tone: 'success' });
-          }, steps.length * 500 + 250);
-          room.aiStepTimeouts.push(finishId);
-          return;
-        }
-      }
-    }
-  } else {
-    const boardGroups = getBoardGroups(room.board);
-
-    // 1. 조커 보존 탐색 (손패 조커 절대 미사용, 바닥 조커 스틸은 허용)
-    let solved = solveRecombinationPro(boardGroups, rackTiles, false);
-
-    // 2. 손패 조커 사용은 (a) 즉시 승리 가능하거나 (b) 비상 상황일 때만 탐색
-    if (hasRackJoker && (!solved || !solved.isWin)) {
-      const solvedWithJoker = solveRecombinationPro(boardGroups, rackTiles, true);
-      if (solvedWithJoker) {
-        if (solvedWithJoker.isWin) {
-          solved = solvedWithJoker;
-        } else if (
-          isEmergency &&
-          solvedWithJoker.usedRackJokers > 0 &&
-          (!solved || solvedWithJoker.usedCount >= solved.usedCount + 2)
-        ) {
-          solved = solvedWithJoker;
-        }
-      }
-    }
-
-    if (solved && solved.usedRackIds.size > 0) {
-      const remainingAfter = rackTiles.length - solved.usedCount;
-      // 메이드된 패 보관 후 한방 투하 전략
-      const shouldPlayNow =
-        solved.isWin ||
-        remainingAfter <= 3 ||
-        solved.usedCount >= 4 ||
-        solved.usedPoints >= 35 ||
-        threat.minOpponentTiles <= 6 ||
-        threat.poolCount <= 12 ||
-        threat.isFinalRound ||
-        rackTiles.length >= 11 ||
-        (ai.holdTurns || 0) >= 2;
-
-      if (shouldPlayNow) {
-        const nextRack = ai.rack.map((t) => (t && solved.usedRackIds.has(t.id) ? null : t));
-        const verified = verifyBoardAndRackMove(room, ai, solved.nextBoard, nextRack);
-        if (verified) {
-          if (room.timerInterval) {
-            clearInterval(room.timerInterval);
-            room.timerInterval = null;
-          }
-          ai.holdTurns = 0;
-          room.board = verified.board;
-          ai.rack = verified.rack;
-          room.recentAITileIds = new Set(solved.usedRackIds);
-          room.consecutivePasses = 0;
-          broadcastRoom(room);
-
-          const count = solved.usedRackIds.size;
-          const finishId = setTimeout(() => {
-            if (room.phase !== 'playing' || room.players[room.currentPlayerIndex] !== ai) return;
-            if (getRackTiles(ai).length === 0) {
-              triggerGameOver(room, ai, `${actorLabel} 승리!`);
-              return;
-            }
-            const msg = solved.recombined
-              ? `${actorLabel}님이 바닥 패를 재조합해 타일 ${count}개를 내려놓았습니다! 🧠`
-              : `${actorLabel}님이 타일 ${count}개를 내려놓았습니다.`;
-            advanceToNextPlayer(room, { msg, tone: 'info' });
-          }, 600);
-          room.aiStepTimeouts = [finishId];
-          return;
-        }
-      } else {
-        // 메이드된 패를 아끼고 한방 투하를 위해 보류
-        ai.holdTurns = (ai.holdTurns || 0) + 1;
-      }
-    }
-  }
-
-  if (room.pool.length > 0) {
-    drawTileFromPool(room, ai);
-    room.recentAITileIds = new Set();
-    room.consecutivePasses++;
-    advanceToNextPlayer(room, { msg: `${actorLabel}님이 타일 1장을 뽑았습니다.`, tone: 'info' });
-  } else {
-    room.recentAITileIds = new Set();
-    room.consecutivePasses++;
-    advanceToNextPlayer(room, { msg: `${actorLabel}님이 패스했습니다.`, tone: 'info' });
-  }
-}
-
-// ==================== ANTI-CHEAT CONSERVATION CHECKS ====================
-function verifyRackOrderOnly(oldRack, newRack) {
-  if (!Array.isArray(newRack) || newRack.length < 20 || newRack.length > 120) return null;
-  const oldMap = new Map();
-  for (const t of oldRack) {
-    if (t) oldMap.set(t.id, t);
-  }
-  const seen = new Set();
-  const sanitized = newRack.map((t) => {
-    if (!t) return null;
-    if (!oldMap.has(t.id) || seen.has(t.id)) return undefined;
-    seen.add(t.id);
-    return oldMap.get(t.id);
-  });
-  if (sanitized.includes(undefined) || seen.size !== oldMap.size) return null;
-  return sanitized;
-}
-
-function verifyBoardAndRackMove(room, player, newBoard, newRack) {
-  if (!Array.isArray(newBoard) || newBoard.length !== GRID_ROWS) return null;
-  if (!Array.isArray(newRack) || newRack.length < 20 || newRack.length > 120) return null;
-
-  const allowedMap = new Map();
-  for (let r = 0; r < GRID_ROWS; r++) {
-    for (let c = 0; c < GRID_COLS; c++) {
-      if (room.board[r][c]) allowedMap.set(room.board[r][c].id, room.board[r][c]);
-    }
-  }
-  for (const t of player.rack) {
-    if (t) allowedMap.set(t.id, t);
-  }
-
-  const seen = new Set();
-  const cleanBoard = [];
-  for (let r = 0; r < GRID_ROWS; r++) {
-    if (!Array.isArray(newBoard[r]) || newBoard[r].length !== GRID_COLS) return null;
-    const row = [];
-    for (let c = 0; c < GRID_COLS; c++) {
-      const cell = newBoard[r][c];
-      if (!cell) {
-        row.push(null);
-      } else {
-        if (!allowedMap.has(cell.id) || seen.has(cell.id)) return null;
-        seen.add(cell.id);
-        row.push(allowedMap.get(cell.id));
-      }
-    }
-    cleanBoard.push(row);
-  }
-
-  const cleanRack = [];
-  for (const cell of newRack) {
-    if (!cell) {
-      cleanRack.push(null);
-    } else {
-      if (!allowedMap.has(cell.id) || seen.has(cell.id)) return null;
-      if (!room.playedFromRackIds.has(cell.id)) return null;
-      seen.add(cell.id);
-      cleanRack.push(allowedMap.get(cell.id));
-    }
-  }
-
-  if (seen.size !== allowedMap.size) return null;
-  return { board: cleanBoard, rack: cleanRack };
-}
-
-// ==================== SOCKET.IO HANDLERS ====================
-function hasAnyConnectedHuman(room) {
-  return (
-    room.players.some((p) => !p.isAI && p.connected) ||
-    (room.spectators || []).some((s) => s.connected)
-  );
-}
-
-function cleanupRoomIfEmpty(code) {
-  const room = rooms.get(code);
-  if (!room) return;
-  if (!hasAnyConnectedHuman(room)) {
-    if (room.cleanupTimeout) clearTimeout(room.cleanupTimeout);
-    room.cleanupTimeout = setTimeout(() => {
-      const r = rooms.get(code);
-      if (r && !hasAnyConnectedHuman(r)) {
-        clearRoomTimers(r);
-        rooms.delete(code);
-        broadcastLobbyUpdate();
-      }
-    }, 1000 * 60 * 10);
-  }
-}
-
-io.on('connection', (socket) => {
-  socket.on('lobby:enter', ({ name, sessionId } = {}, cb = () => {}) => {
-    const cleanName = String(name || '플레이어').trim().slice(0, 14) || '플레이어';
-    const sid = String(sessionId || socket.id);
-    const prev = lobbyUsers.get(socket.id);
-
-    socket.data.playerName = cleanName;
-    socket.data.sessionId = sid;
-    socket.join('lobby');
-    lobbyUsers.set(socket.id, { sessionId: sid, name: cleanName, socketId: socket.id });
-
-    if (!prev) {
-      pushLobbySystemMessage(`${cleanName}님이 루미큐브 클럽에 입장했습니다.`);
-    } else if (prev.name !== cleanName) {
-      pushLobbySystemMessage(`${prev.name}님이 닉네임을 ${cleanName}(으)로 변경했습니다.`);
-    }
-
-    cb({
-      ok: true,
-      name: cleanName,
-      messages: lobbyMessages,
-      users: getLobbyUsersList(),
-      rooms: getPublicRoomsList(),
-    });
-    broadcastLobbyUpdate();
-  });
-
-  socket.on('lobby:chat', ({ text } = {}, cb = () => {}) => {
-    const cleanText = String(text || '').trim().slice(0, 200);
-    if (!cleanText) return cb({ error: '메시지를 입력하세요.' });
-
-    const senderName = socket.data.playerName || '플레이어';
-    const sid = socket.data.sessionId || socket.id;
-    pushLobbyMessage({
-      id: `msg-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-      type: 'chat',
-      senderName,
-      sessionId: sid,
-      text: cleanText,
-      roomCode: null,
-      timestamp: Date.now(),
-    });
-    cb({ ok: true });
-  });
-
-  socket.on('lobby:getRooms', (_payload, cb = () => {}) => {
-    cb({
-      ok: true,
-      users: getLobbyUsersList(),
-      rooms: getPublicRoomsList(),
-    });
-  });
-
-  socket.on('room:create', ({ name, maxPlayers, sessionId }, cb = () => {}) => {
-    const cleanName = String(name || socket.data.playerName || '플레이어').trim().slice(0, 14) || '플레이어';
-    const maxP = Math.max(2, Math.min(4, parseInt(maxPlayers, 10) || 4));
-    const sid = String(sessionId || socket.id);
-    const code = generateRoomCode();
-
-    const room = {
-      code,
-      createdAt: Date.now(),
-      phase: 'waiting',
-      maxPlayers: maxP,
-      aiDifficulty: 'pro',
-      hostSessionId: sid,
-      players: [
-        {
-          sessionId: sid,
-          socketId: socket.id,
-          name: cleanName,
-          isAI: false,
-          connected: true,
-          hasLeft: false,
-          hasMelded: false,
-          holdTurns: 0,
-          rack: [],
-        },
-      ],
-      spectators: [],
-      pool: [],
-      board: createEmptyBoard(),
-      currentPlayerIndex: 0,
-      turnSnapshot: null,
-      playedFromRackIds: new Set(),
-      recentAITileIds: new Set(),
-      consecutivePasses: 0,
-      finalRoundJustTriggered: false,
-      finalRoundTurnsLeft: null,
-      finalRoundTriggerName: null,
-      finalRoundTriggerSessionId: null,
-      timeLeft: TURN_SECONDS,
-      timerInterval: null,
-      aiTimeout: null,
-      aiStepTimeouts: [],
-      cleanupTimeout: null,
-      messages: [],
-      gameOverData: null,
-    };
-
-    rooms.set(code, room);
-    socket.data.roomCode = code;
-    socket.data.sessionId = sid;
-    socket.data.playerName = cleanName;
-    socket.join(code);
-
-    cb({ ok: true, code });
-    broadcastRoom(room);
-    pushLobbySystemMessage(`${cleanName}님이 새 게임방 [${code}] (${maxP}인)을 만들었습니다!`, code);
-    broadcastLobbyUpdate();
-  });
-
-  socket.on('room:join', ({ code, name, sessionId }, cb = () => {}) => {
-    const cleanCode = String(code || '').replace(/\D/g, '').slice(0, 4);
-    const room = rooms.get(cleanCode);
-    if (!room) return cb({ error: '존재하지 않는 4자리 방 코드입니다.' });
-
-    const cleanName = String(name || socket.data.playerName || '플레이어').trim().slice(0, 14) || '플레이어';
-    const sid = String(sessionId || socket.id);
-
-    // 1. 기존 게임 플레이어가 재접속하는 경우 (세션 ID 또는 퇴장/미접속 상태의 동일 닉네임)
-    let existing = room.players.find((p) => p.sessionId === sid);
-    if (!existing && room.phase !== 'waiting') {
-      const byName = room.players.find(
-        (p) => !p.isAI && (p.hasLeft || !p.connected) && p.name === cleanName
-      );
-      if (byName) {
-        const oldSid = byName.sessionId;
-        byName.sessionId = sid;
-        if (room.hostSessionId === oldSid) room.hostSessionId = sid;
-        if (room.finalRoundTriggerSessionId === oldSid) room.finalRoundTriggerSessionId = sid;
-        existing = byName;
-      }
-    }
-
-    if (existing) {
-      const wasAway = existing.hasLeft || !existing.connected;
-      existing.socketId = socket.id;
-      existing.connected = true;
-      existing.hasLeft = false;
-      if (cleanName) existing.name = cleanName;
-      if (Array.isArray(room.spectators)) {
-        room.spectators = room.spectators.filter((s) => s.sessionId !== sid);
-      }
-      if (!room.players.some((p) => !p.isAI && p.connected && p.sessionId === room.hostSessionId)) {
-        room.hostSessionId = sid;
-      }
-      if (room.cleanupTimeout) {
-        clearTimeout(room.cleanupTimeout);
-        room.cleanupTimeout = null;
-      }
-      socket.data.roomCode = cleanCode;
-      socket.data.sessionId = sid;
-      socket.data.playerName = cleanName;
-      socket.join(cleanCode);
-
-      if (room.phase === 'playing') {
-        const curr = room.players[room.currentPlayerIndex];
-        const aiStepping = Array.isArray(room.aiStepTimeouts) && room.aiStepTimeouts.length > 0;
-        if (curr && curr.sessionId === sid && !aiStepping) {
-          if (room.aiTimeout) {
-            clearTimeout(room.aiTimeout);
-            room.aiTimeout = null;
-          }
-          if (!room.timerInterval) {
-            startTurn(room);
-          } else {
-            io.to(socket.id).emit('game:yourTurn', { timeLeft: room.timeLeft });
-          }
-        } else if (!room.timerInterval && !aiStepping) {
-          startTurn(room);
-        }
-      }
-
-      cb({ ok: true, code: cleanCode, reconnected: true, isSpectator: false });
-      broadcastRoom(room, {
-        msg: wasAway ? `${existing.name}님이 돌아와 자신의 게임을 이어서 진행합니다!` : `${existing.name}님이 다시 접속했습니다.`,
-        tone: 'success',
-      });
-      broadcastLobbyUpdate();
-      return;
-    }
-
-    // 2. 이미 게임 중인 방에 추가로 들어온 사람들(게임 플레이어 제외) -> 관전자 모드 입장
-    if (room.phase !== 'waiting') {
-      if (!Array.isArray(room.spectators)) room.spectators = [];
-      const existingSpec = room.spectators.find((s) => s.sessionId === sid);
-      if (existingSpec) {
-        existingSpec.socketId = socket.id;
-        existingSpec.connected = true;
-        existingSpec.name = cleanName;
-      } else {
-        room.spectators.push({
-          sessionId: sid,
-          socketId: socket.id,
-          name: cleanName,
-          connected: true,
-        });
-      }
-
-      if (room.cleanupTimeout) {
-        clearTimeout(room.cleanupTimeout);
-        room.cleanupTimeout = null;
-      }
-      socket.data.roomCode = cleanCode;
-      socket.data.sessionId = sid;
-      socket.data.playerName = cleanName;
-      socket.join(cleanCode);
-
-      cb({ ok: true, code: cleanCode, isSpectator: true });
-      broadcastRoom(room, { msg: `👀 ${cleanName}님이 관전자로 입장했습니다.`, tone: 'info' });
-      broadcastLobbyUpdate();
-      return;
-    }
-
-    // 3. 대기실 입장
-    if (room.players.length >= room.maxPlayers) {
-      return cb({ error: '방 정원이 가득 찼습니다.' });
-    }
-
-    room.players.push({
-      sessionId: sid,
-      socketId: socket.id,
-      name: cleanName,
-      isAI: false,
-      connected: true,
-      hasLeft: false,
-      hasMelded: false,
-      holdTurns: 0,
-      rack: [],
-    });
-
-    if (room.cleanupTimeout) {
-      clearTimeout(room.cleanupTimeout);
-      room.cleanupTimeout = null;
-    }
-    socket.data.roomCode = cleanCode;
-    socket.data.sessionId = sid;
-    socket.data.playerName = cleanName;
-    socket.join(cleanCode);
-
-    cb({ ok: true, code: cleanCode, isSpectator: false });
-    broadcastRoom(room, { msg: `${cleanName}님이 입장했습니다!`, tone: 'success' });
-    broadcastLobbyUpdate();
-  });
-
-  socket.on('room:start', ({ fillWithAI = false } = {}, cb = () => {}) => {
-    const code = socket.data.roomCode;
-    const sid = socket.data.sessionId;
-    const room = rooms.get(code);
-    if (!room) return cb({ error: '방을 찾을 수 없습니다.' });
-    if (room.hostSessionId !== sid) return cb({ error: '방장만 게임을 시작할 수 있습니다.' });
-
-    const res = startGameInRoom(room, Boolean(fillWithAI));
-    if (res.error) return cb(res);
-    cb({ ok: true });
-    broadcastLobbyUpdate();
-  });
-
-  socket.on('room:close', (_payload, cb = () => {}) => {
-    const code = socket.data.roomCode;
-    const sid = socket.data.sessionId;
-    const room = rooms.get(code);
-    if (!room) return cb({ error: '방을 찾을 수 없습니다.' });
-    if (room.hostSessionId !== sid) return cb({ error: '방 개설자만 방을 종료할 수 있습니다.' });
-
-    closeRoomCompletely(room, '방 개설자가 방을 종료했습니다.');
-    cb({ ok: true });
-  });
-
-  socket.on('room:resync', ({ code, sessionId } = {}, cb = () => {}) => {
-    const targetCode = String(code || socket.data.roomCode || '').replace(/\D/g, '').slice(0, 4);
-    const sid = String(sessionId || socket.data.sessionId || '');
-    const room = rooms.get(targetCode);
-    if (!room) return cb({ error: '방을 찾을 수 없습니다.' });
-
-    const player = room.players.find((p) => p.sessionId === sid);
-    const spectator = !player ? (room.spectators || []).find((s) => s.sessionId === sid) : null;
-    if (!player && !spectator) return cb({ error: '방 참가자가 아닙니다.' });
-
-    if (player) {
-      player.socketId = socket.id;
-      player.connected = true;
-      player.hasLeft = false;
-    } else if (spectator) {
-      spectator.socketId = socket.id;
-      spectator.connected = true;
-    }
-
-    socket.data.roomCode = targetCode;
-    socket.data.sessionId = sid;
-    socket.join(targetCode);
-
-    if (room.cleanupTimeout) {
-      clearTimeout(room.cleanupTimeout);
-      room.cleanupTimeout = null;
-    }
-
-    if (room.phase === 'playing' && !room.timerInterval) {
-      startTurn(room);
-    } else if (room.phase === 'playing' && room.turnDeadline) {
-      room.timeLeft = Math.max(0, Math.ceil((room.turnDeadline - Date.now()) / 1000));
-    }
-
-    socket.emit('room:state', buildRoomPayloadFor(room, sid));
-    socket.emit('game:timer', {
-      timeLeft: room.timeLeft,
-      currentPlayerIndex: room.currentPlayerIndex,
-    });
-    cb({ ok: true });
-  });
-
-  socket.on('game:syncRack', ({ rack }) => {
-    const room = rooms.get(socket.data.roomCode);
-    if (!room || room.phase !== 'playing') return;
-    const player = room.players.find((p) => p.sessionId === socket.data.sessionId);
-    if (!player) return;
-
-    const verified = verifyRackOrderOnly(player.rack, rack);
-    if (verified) {
-      player.rack = verified;
-    }
-  });
-
-  socket.on('game:syncMove', ({ board, rack }, cb = () => {}) => {
-    const room = rooms.get(socket.data.roomCode);
-    if (!room || room.phase !== 'playing') return cb({ error: '게임 진행 중이 아닙니다.' });
-
-    const curr = room.players[room.currentPlayerIndex];
-    if (!curr || curr.sessionId !== socket.data.sessionId) {
-      return cb({ error: '내 차례가 아닙니다.' });
-    }
-
-    const verified = verifyBoardAndRackMove(room, curr, board, rack);
-    if (!verified) {
-      socket.emit('room:state', buildRoomPayloadFor(room, curr.sessionId));
-      return cb({ error: '유효하지 않은 이동입니다.' });
-    }
-
-    room.board = verified.board;
-    curr.rack = verified.rack;
-    cb({ ok: true });
-    io.to(room.code).emit('game:remoteDrag', { active: false });
-    broadcastRoom(room);
-  });
-
-  socket.on('game:dragPreview', (payload = {}) => {
-    const room = rooms.get(socket.data.roomCode);
-    if (!room || room.phase !== 'playing') return;
-    const curr = room.players[room.currentPlayerIndex];
-    if (!curr || curr.sessionId !== socket.data.sessionId) return;
-
-    if (!payload.active) {
-      socket.to(room.code).emit('game:remoteDrag', { active: false });
-      return;
-    }
-
-    const row = Number(payload.row);
-    const col = Number(payload.col);
-    if (!Number.isFinite(row) || !Number.isFinite(col)) return;
-    const tiles = Array.isArray(payload.tiles) ? payload.tiles.slice(0, 13) : [];
-    if (tiles.length === 0) return;
-
-    socket.to(room.code).emit('game:remoteDrag', {
-      active: true,
-      playerName: curr.name,
-      row: Math.max(0, Math.min(GRID_ROWS - 1, Math.round(row))),
-      col: Math.max(0, Math.min(GRID_COLS - 1, Math.round(col))),
-      tiles,
-    });
-  });
-
-  socket.on('room:chat', ({ text } = {}, cb = () => {}) => {
-    const code = socket.data.roomCode;
-    const room = rooms.get(code);
-    if (!room) return cb({ error: '참여 중인 방이 없습니다.' });
-
-    const cleanText = String(text || '').trim().slice(0, 200);
-    if (!cleanText) return cb({ error: '메시지를 입력하세요.' });
-
-    const sid = socket.data.sessionId || socket.id;
-    const player = room.players.find((p) => p.sessionId === sid);
-    const spectator = !player ? (room.spectators || []).find((s) => s.sessionId === sid) : null;
-    const senderName = (player && player.name) || (spectator && spectator.name) || socket.data.playerName || '플레이어';
-
-    const entry = {
-      id: `rmsg-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-      senderName,
-      sessionId: sid,
-      isSpectator: !player && Boolean(spectator),
-      text: cleanText,
-      timestamp: Date.now(),
-    };
-
-    if (!Array.isArray(room.messages)) room.messages = [];
-    room.messages.push(entry);
-    if (room.messages.length > 60) {
-      room.messages.splice(0, room.messages.length - 60);
-    }
-
-    io.to(room.code).emit('room:chatMessage', entry);
-    cb({ ok: true });
-  });
-
-  socket.on('game:endTurn', (_payload, cb = () => {}) => {
-    const room = rooms.get(socket.data.roomCode);
-    if (!room || room.phase !== 'playing') return cb({ error: '게임 진행 중이 아닙니다.' });
-
-    const curr = room.players[room.currentPlayerIndex];
-    if (!curr || curr.sessionId !== socket.data.sessionId) {
-      return cb({ error: '내 차례가 아닙니다.' });
-    }
-
-    const evalRes = evaluateTurnState(room);
-    if (evalRes.playedCount === 0) {
-      if (!evalRes.allValid) {
-        cb({ error: '바닥에 미완성 세트가 있습니다. 유효하게 맞춘 뒤 뽑아주세요.' });
-        return;
-      }
-      if (room.pool.length > 0) {
-        drawTileFromPool(room, curr);
-        room.consecutivePasses++;
-        cb({ ok: true, action: 'draw' });
-        advanceToNextPlayer(room, { msg: `${curr.name}님이 타일 1장을 뽑았습니다.`, tone: 'info' });
-      } else {
-        room.consecutivePasses++;
-        cb({ ok: true, action: 'pass' });
-        advanceToNextPlayer(room, { msg: `${curr.name}님이 패스했습니다.`, tone: 'info' });
-      }
-      return;
-    }
-
-    if (evalRes.canConfirm) {
-      cb({ ok: true, action: 'confirm' });
-      confirmTurnSuccess(room);
-      return;
-    }
-
-    cb({ error: evalRes.reason });
-  });
-
-  socket.on('game:playAgain', (_payload, cb = () => {}) => {
-    const room = rooms.get(socket.data.roomCode);
-    if (!room) return cb({ error: '방을 찾을 수 없습니다.' });
-    if (room.hostSessionId !== socket.data.sessionId) return cb({ error: '방장만 다시 시작할 수 있습니다.' });
-
-    const hadAI = room.players.some((p) => p.isAI);
-    const res = startGameInRoom(room, hadAI);
-    if (res.error) return cb(res);
-    cb({ ok: true });
-    broadcastLobbyUpdate();
-  });
-
-  socket.on('room:leave', () => {
-    const code = socket.data.roomCode;
-    const sid = socket.data.sessionId;
-    if (!code) return;
-    socket.leave(code);
-    socket.data.roomCode = null;
-
-    const room = rooms.get(code);
-    if (!room) return;
-
-    // 1. 관전자가 떠나는 경우
-    const specIdx = (room.spectators || []).findIndex((s) => s.sessionId === sid);
-    if (specIdx !== -1) {
-      const spec = room.spectators[specIdx];
-      room.spectators.splice(specIdx, 1);
-      broadcastRoom(room, { msg: `👀 ${spec.name}님이 관전을 종료했습니다.`, tone: 'info' });
-      broadcastLobbyUpdate();
-      cleanupRoomIfEmpty(code);
-      return;
-    }
-
-    // 2. 대기실 플레이어가 떠나는 경우
-    if (room.phase === 'waiting') {
-      room.players = room.players.filter((p) => p.sessionId !== sid);
-      if (room.players.length === 0) {
-        clearRoomTimers(room);
-        rooms.delete(code);
-        broadcastLobbyUpdate();
-        return;
-      }
-      if (room.hostSessionId === sid) {
-        room.hostSessionId = room.players[0].sessionId;
-      }
-      broadcastRoom(room);
-      broadcastLobbyUpdate();
-      return;
-    }
-
-    // 3. 게임 중 / 종료 화면에서 플레이어가 떠나는 경우 -> 컴퓨터가 이어서 플레이하며, 복귀 시 이어하기 가능
-    const p = room.players.find((x) => x.sessionId === sid);
-    if (p) {
-      p.connected = false;
-      p.socketId = null;
-      p.hasLeft = true;
-
-      if (room.hostSessionId === sid) {
-        const nextHost = room.players.find((x) => !x.isAI && x.connected && x.sessionId !== sid);
-        if (nextHost) {
-          room.hostSessionId = nextHost.sessionId;
-        }
-      }
-
-      if (!hasAnyConnectedHuman(room)) {
-        clearRoomTimers(room);
-        cleanupRoomIfEmpty(code);
-        broadcastLobbyUpdate();
-        return;
-      }
-
-      if (room.phase === 'playing' && room.players[room.currentPlayerIndex]?.sessionId === sid) {
-        if (room.turnSnapshot) {
-          room.board = cloneBoard(room.turnSnapshot.board);
-          p.rack = cloneRack(room.turnSnapshot.rack);
-        }
-        clearRoomTimers(room);
-        broadcastRoom(room, { msg: `${p.name}님이 방을 떠나 🤖 컴퓨터가 이어서 플레이합니다.`, tone: 'info' });
-        room.aiTimeout = setTimeout(() => {
-          try {
-            if (room.phase === 'playing' && room.players[room.currentPlayerIndex] === p) {
-              executeAITurn(room);
-            }
-          } catch (err) {
-            console.error('[LeftPlayerAIError]', err);
-          }
-        }, 900);
-      } else {
-        broadcastRoom(room, { msg: `${p.name}님이 방을 떠났습니다. (차례 시 🤖 컴퓨터가 이어서 플레이합니다)`, tone: 'info' });
-      }
-      broadcastLobbyUpdate();
-    }
-  });
-
-  socket.on('disconnect', () => {
-    const wasInLobby = lobbyUsers.delete(socket.id);
-    if (wasInLobby) broadcastLobbyUpdate();
-
-    const code = socket.data.roomCode;
-    const sid = socket.data.sessionId;
-    if (!code) return;
-    const room = rooms.get(code);
-    if (!room) return;
-
-    const specIdx = (room.spectators || []).findIndex((s) => s.sessionId === sid);
-    if (specIdx !== -1) {
-      room.spectators.splice(specIdx, 1);
-      broadcastRoom(room);
-      broadcastLobbyUpdate();
-      cleanupRoomIfEmpty(code);
-      return;
-    }
-
-    const p = room.players.find((x) => x.sessionId === sid);
-    if (p) {
-      p.connected = false;
-      p.socketId = null;
-      if (room.phase === 'waiting') {
-        room.players = room.players.filter((x) => x.sessionId !== sid);
-        if (room.players.length === 0) {
-          clearRoomTimers(room);
-          rooms.delete(code);
-          broadcastLobbyUpdate();
-          return;
-        }
-        if (room.hostSessionId === sid) {
-          room.hostSessionId = room.players[0].sessionId;
-        }
-      } else {
-        if (!hasAnyConnectedHuman(room)) {
-          clearRoomTimers(room);
-          cleanupRoomIfEmpty(code);
-          broadcastLobbyUpdate();
-          return;
-        }
-        if (
-          room.phase === 'playing' &&
-          room.players[room.currentPlayerIndex]?.sessionId === sid &&
-          !room.aiTimeout &&
-          (!room.aiStepTimeouts || room.aiStepTimeouts.length === 0)
-        ) {
-          room.aiTimeout = setTimeout(() => {
-            try {
-              if (room.phase === 'playing' && room.players[room.currentPlayerIndex] === p && !p.connected) {
-                if (room.turnSnapshot) {
-                  room.board = cloneBoard(room.turnSnapshot.board);
-                  p.rack = cloneRack(room.turnSnapshot.rack);
-                }
-                executeAITurn(room);
-              }
-            } catch (err) {
-              console.error('[DisconnectAIError]', err);
-            }
-          }, 3000);
-        }
-      }
-      io.to(room.code).emit('game:remoteDrag', { active: false });
-      broadcastRoom(room);
-      broadcastLobbyUpdate();
-      cleanupRoomIfEmpty(code);
-    }
-  });
-});
-
-server.listen(PORT, () => {
-  console.log(`The Original Rummikub Multiplayer Server listening on port ${PORT}`);
-});
