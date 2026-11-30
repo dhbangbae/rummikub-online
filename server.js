@@ -2279,8 +2279,8 @@ function animateAIMoveToTarget(room, ai, targetBoard, usedRackIds, onComplete) {
   const actions = buildAnimatedMoveSteps(room.board, targetBoard, usedRackIds);
   const totalSteps = actions.length;
   const stepDelay = totalSteps <= 4 ? 620 : totalSteps <= 8 ? 500 : 400;
-  const startDelay = 250;
-  const endPause = 850;
+  const startDelay = 375;
+  const endPause = 1275;
 
   const highlightedIds = new Set();
   room.aiStepTimeouts = [];
