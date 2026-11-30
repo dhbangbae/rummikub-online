@@ -169,6 +169,11 @@ function generateRoomCode() {
     const code = String(Math.floor(1000 + Math.random() * 9000));
     if (!rooms.has(code)) return code;
   }
+  const start = Math.floor(Math.random() * 9000);
+  for (let offset = 0; offset < 9000; offset++) {
+    const code = String(1000 + ((start + offset) % 9000));
+    if (!rooms.has(code)) return code;
+  }
   return String(Math.floor(1000 + Math.random() * 9000));
 }
 
@@ -971,6 +976,7 @@ function advanceToNextPlayer(room, toast = null) {
   if (room.finalRoundJustTriggered) {
     room.finalRoundJustTriggered = false;
     room.finalRoundTurnsLeft = room.players.length;
+    room.consecutivePasses = 0;
     toast = {
       msg: `더미 소진! 다음 사람부터 한 바퀴 돌아 마지막 카드를 뽑은 ${room.finalRoundTriggerName}님 차례가 끝나면 점수로 등수를 계산합니다.`,
       tone: 'info',
@@ -983,8 +989,8 @@ function advanceToNextPlayer(room, toast = null) {
     }
   }
 
-  // 더미가 비어 있고 모든 플레이어가 연속으로 패스한 교착 상태면 즉시 점수 정산
-  if (room.pool.length === 0 && room.consecutivePasses >= room.players.length) {
+  // 더미가 비어 있고 파이널 라운드가 아닌 상태에서 모든 플레이어가 연속 패스한 경우만 즉시 정산
+  if (room.pool.length === 0 && room.finalRoundTurnsLeft === null && room.consecutivePasses >= room.players.length) {
     finishGameByScore(room);
     return;
   }
@@ -1110,10 +1116,10 @@ function triggerGameOver(room, winner, subtitle, precomputed = null) {
 }
 
 // ==================== GRANDMASTER AI ENGINE ====================
-// 1. 조커패 최대한 보존 (즉시 승리/비상 상황 외 손패 조커 차단, 바닥 조커 스틸 우선)
-// 2. 메이드된 패 보관 후 한방 투하 (초중반 잠복 -> 다량 투하 또는 승리 피니시)
-// 3. MRV 기반 다중 재조합 + 기존 바닥 좌표 고정 배치 + 사석 우선 제거
-// 4. 사람처럼 바닥 패 이동 및 손패를 1타일씩 시각적으로 천천히 배치
+// 1. 조커패 최대한 보존 (즉시 승리/치명적 위기 외 손패 조커 차단, 바닥 조커 스틸 우선)
+// 2. 메이드된 패 최대한 킵 + 90% 킵 / 10% 풀어주며 페이스 유지
+// 3. 장수가 얼마 안 남았을 때(<=7장) 1~2개씩만 풀면서 페이스 유지, 끝낼 수 있으면 완승 투하
+// 4. 게임판이 불필요하게 확장되지 않도록 기존 바운딩 박스 내부 우선 배치
 function isAreaFreeWithGap(board, row, col, len) {
   if (row < 0 || row >= GRID_ROWS || col < 0 || col + len > GRID_COLS) return false;
   if (col > 0 && board[row][col - 1]) return false;
@@ -1124,18 +1130,48 @@ function isAreaFreeWithGap(board, row, col, len) {
   return true;
 }
 
+function getBoardBoundingBox(board) {
+  let minR = GRID_ROWS;
+  let maxR = -1;
+  let minC = GRID_COLS;
+  let maxC = -1;
+  for (let r = 0; r < GRID_ROWS; r++) {
+    for (let c = 0; c < GRID_COLS; c++) {
+      if (board[r][c]) {
+        if (r < minR) minR = r;
+        if (r > maxR) maxR = r;
+        if (c < minC) minC = c;
+        if (c > maxC) maxC = c;
+      }
+    }
+  }
+  return maxR === -1 ? null : { minR, maxR, minC, maxC };
+}
+
 function findEmptySpotOnBoard(board, len) {
   const prefRow = Math.floor(GRID_ROWS / 2);
   const prefCol = Math.floor((GRID_COLS - len) / 2);
+  const bbox = getBoardBoundingBox(board);
   let bestSpot = null;
-  let bestDist = Infinity;
+  let bestScore = Infinity;
 
   for (let r = 0; r < GRID_ROWS; r++) {
     for (let c = 0; c <= GRID_COLS - len; c++) {
       if (!isAreaFreeWithGap(board, r, c, len)) continue;
+      let expansionPenalty = 0;
+      if (bbox) {
+        const nextMinR = Math.min(bbox.minR, r);
+        const nextMaxR = Math.max(bbox.maxR, r);
+        const nextMinC = Math.min(bbox.minC, c);
+        const nextMaxC = Math.max(bbox.maxC, c + len - 1);
+        const addedRows = (nextMaxR - nextMinR) - (bbox.maxR - bbox.minR);
+        const addedCols = (nextMaxC - nextMinC) - (bbox.maxC - bbox.minC);
+        expansionPenalty = addedRows * 140 + addedCols * 90;
+      }
       const dist = Math.hypot(c - prefCol, (r - prefRow) * 2.2);
-      if (dist < bestDist) {
-        bestDist = dist;
+      const score = expansionPenalty + dist;
+      if (score < bestScore) {
+        bestScore = score;
         bestSpot = { row: r, col: c };
       }
     }
@@ -1146,25 +1182,46 @@ function findEmptySpotOnBoard(board, len) {
 function packGroupsCleanlyOnBoard(groupsTilesList) {
   const board = createEmptyBoard();
   const sorted = [...groupsTilesList].sort((a, b) => b.length - a.length);
-  const rowCursors = Array(GRID_ROWS).fill(0);
+  const rowItems = Array.from({ length: GRID_ROWS }, () => []);
+  const rowLens = Array(GRID_ROWS).fill(0);
 
   for (const g of sorted) {
     let placed = false;
     for (let r = 0; r < GRID_ROWS; r++) {
-      const c = rowCursors[r];
-      if (c + g.length <= GRID_COLS) {
-        for (let i = 0; i < g.length; i++) board[r][c + i] = g[i];
-        rowCursors[r] = c + g.length + 1;
+      const need = rowLens[r] === 0 ? g.length : g.length + 1;
+      if (rowLens[r] + need <= GRID_COLS) {
+        const startCol = rowLens[r] === 0 ? 0 : rowLens[r] + 1;
+        rowItems[r].push({ col: startCol, tiles: g });
+        rowLens[r] = startCol + g.length;
         placed = true;
         break;
       }
     }
     if (!placed) {
-      const spot = findEmptySpotOnBoard(board, g.length);
-      if (!spot) return null;
-      for (let i = 0; i < g.length; i++) board[spot.row][spot.col + i] = g[i];
+      const fallbackBoard = createEmptyBoard();
+      for (const fg of sorted) {
+        const spot = findEmptySpotOnBoard(fallbackBoard, fg.length);
+        if (!spot) return null;
+        for (let i = 0; i < fg.length; i++) fallbackBoard[spot.row][spot.col + i] = fg[i];
+      }
+      return fallbackBoard;
     }
   }
+
+  const nonEmptyRows = [];
+  for (let r = 0; r < GRID_ROWS; r++) {
+    if (rowItems[r].length > 0) nonEmptyRows.push({ items: rowItems[r], width: rowLens[r] });
+  }
+  const rowOffset = Math.max(0, Math.floor((GRID_ROWS - nonEmptyRows.length) / 2));
+  nonEmptyRows.forEach((rowObj, idx) => {
+    const r = rowOffset + idx;
+    const colOffset = Math.max(0, Math.floor((GRID_COLS - rowObj.width) / 2));
+    for (const item of rowObj.items) {
+      for (let i = 0; i < item.tiles.length; i++) {
+        board[r][colOffset + item.col + i] = item.tiles[i];
+      }
+    }
+  });
   return board;
 }
 
@@ -1309,8 +1366,9 @@ function calcRackKeepSynergy(remOpt) {
     const base = c * 13;
     for (let n = 0; n < 13; n++) {
       if (remOpt[base + n] === 0) continue;
-      if (n + 1 < 13 && remOpt[base + n + 1] > 0) score += 8;
-      if (n + 2 < 13 && remOpt[base + n + 2] > 0) score += 4;
+      if (n + 1 < 13 && remOpt[base + n + 1] > 0) score += 10;
+      if (n + 2 < 13 && remOpt[base + n + 2] > 0) score += 5;
+      if (n + 2 < 13 && remOpt[base + n + 1] > 0 && remOpt[base + n + 2] > 0) score += 28;
     }
   }
   for (let n = 0; n < 13; n++) {
@@ -1318,10 +1376,10 @@ function calcRackKeepSynergy(remOpt) {
     for (let c = 0; c < 4; c++) {
       if (remOpt[c * 13 + n] > 0) distinctColors++;
     }
-    if (distinctColors === 2) score += 7;
-    else if (distinctColors >= 3) score += 16;
+    if (distinctColors === 2) score += 8;
+    else if (distinctColors >= 3) score += 36;
   }
-  score += remOpt[JOKER_TYPE] * 180;
+  score += remOpt[JOKER_TYPE] * 260;
   return score;
 }
 
@@ -1481,7 +1539,7 @@ function solveInitialMeldInternal(rackTiles, allowRackJoker, timeBudgetMs = 45) 
     if (curPoints >= 30) {
       const isWin = curTiles === totalRack;
       const keepSynergy = calcRackKeepSynergy(opt);
-      const score = (isWin ? 1000000 : 0) + curTiles * 180 + curPoints * 3 + keepSynergy - curJokers * 350;
+      const score = (isWin ? 1000000 : 0) + curTiles * 180 + curPoints * 3 + keepSynergy - curJokers * 450;
       if (score > bestScore) {
         bestScore = score;
         best = {
@@ -1579,7 +1637,7 @@ function solvePureSetsOnOpt(remOpt, allowRackJoker, timeBudgetMs = 20) {
   }
 
   function dfs(idx, cnt, pts, jokers) {
-    const score = cnt * 200 + pts * 3 + calcRackKeepSynergy(opt) - jokers * 350;
+    const score = cnt * 200 + pts * 3 + calcRackKeepSynergy(opt) - jokers * 450;
     if (cnt > 0 && score > best.score) {
       best = { sets: chosen.map((s) => s), count: cnt, pts, jokers, score };
     }
@@ -1601,15 +1659,15 @@ function solvePureSetsOnOpt(remOpt, allowRackJoker, timeBudgetMs = 20) {
   return best;
 }
 
-function extendMetaListWithRack(sets, remOpt) {
+function extendMetaListWithRack(sets, remOpt, maxAdd = Infinity) {
   let extraCount = 0;
   let extraPts = 0;
   const extensions = sets.map(() => ({ left: [], right: [] }));
 
   let extended = true;
-  while (extended) {
+  while (extended && extraCount < maxAdd) {
     extended = false;
-    for (let i = 0; i < sets.length; i++) {
+    for (let i = 0; i < sets.length && extraCount < maxAdd; i++) {
       const s = sets[i];
       if (s.kind === 'group' && s.types.length === 3) {
         const presentColors = new Set();
@@ -1717,7 +1775,8 @@ function appendRackJokerIfWinning(sets, extensions, remOpt, allowRackJoker) {
   return { count, pts, jokers };
 }
 
-function solveFastBaseline(boardGroups, rackTiles, allowRackJoker) {
+function solveFastBaseline(boardGroups, rackTiles, allowRackJoker, options = {}) {
+  const { allowPureRackSets = true, maxUseCount = Infinity } = options;
   const boardMetas = boardGroups.map((g) => getSetMetaFromTiles(g.tiles));
   if (boardMetas.some((m) => !m)) return null;
 
@@ -1772,8 +1831,12 @@ function solveFastBaseline(boardGroups, rackTiles, allowRackJoker) {
 
   let tmpOpt = new Int8Array(opt);
   let workingMetas = boardMetas.map((m) => ({ ...m, types: [...m.types] }));
-  let extRes = extendMetaListWithRack(workingMetas, tmpOpt);
-  let pureRes = solvePureSetsOnOpt(tmpOpt, stolenBoardJokers > 0 || allowRackJoker, 18);
+  const maxExtLimit = maxUseCount < Infinity ? Math.max(0, maxUseCount - stolenBoardJokers) : Infinity;
+  let extRes = extendMetaListWithRack(workingMetas, tmpOpt, maxExtLimit);
+  const needPureForStolenJoker = stolenBoardJokers > 0;
+  let pureRes = (allowPureRackSets || needPureForStolenJoker)
+    ? solvePureSetsOnOpt(tmpOpt, stolenBoardJokers > 0 || allowRackJoker, 18)
+    : { sets: [], count: 0, pts: 0, jokers: 0, score: 0 };
   for (const s of pureRes.sets) {
     for (const tp of s.types) tmpOpt[tp]--;
   }
@@ -1792,8 +1855,10 @@ function solveFastBaseline(boardGroups, rackTiles, allowRackJoker) {
 
     tmpOpt = new Int8Array(opt);
     workingMetas = boardMetas.map((m) => ({ ...m, types: [...m.types] }));
-    extRes = extendMetaListWithRack(workingMetas, tmpOpt);
-    pureRes = solvePureSetsOnOpt(tmpOpt, allowRackJoker, 18);
+    extRes = extendMetaListWithRack(workingMetas, tmpOpt, maxUseCount);
+    pureRes = allowPureRackSets
+      ? solvePureSetsOnOpt(tmpOpt, allowRackJoker, 18)
+      : { sets: [], count: 0, pts: 0, jokers: 0, score: 0 };
     for (const s of pureRes.sets) {
       for (const tp of s.types) tmpOpt[tp]--;
     }
@@ -1818,6 +1883,7 @@ function solveFastBaseline(boardGroups, rackTiles, allowRackJoker) {
   usedRackCount += usedRackJokers;
 
   if (usedRackCount <= 0) return null;
+  if (usedRackCount < rackTiles.length && usedRackCount > maxUseCount) return null;
 
   const rackPools = Array.from({ length: 53 }, () => []);
   for (const t of rackTiles) {
@@ -1880,13 +1946,15 @@ function solveFastBaseline(boardGroups, rackTiles, allowRackJoker) {
   if (freedBoardJokerTiles.length > 0) return null;
   if (usedRackIds.size === 0) return null;
 
+  const isWin = usedRackIds.size === rackTiles.length;
+  if (!isWin && usedRackIds.size > maxUseCount) return null;
+
   const nextBoard = placeConcreteSetsPreservingBoard(boardGroups, concreteSets);
   if (!nextBoard) return null;
   if (!getBoardGroups(nextBoard).every((g) => g.valid)) return null;
 
-  const isWin = usedRackIds.size === rackTiles.length;
   const keepSynergy = calcRackKeepSynergy(tmpOpt);
-  const score = (isWin ? 1000000 : 0) + usedRackIds.size * 200 + usedRackPts * 3 + keepSynergy - usedRackJokers * 350;
+  const score = (isWin ? 1000000 : 0) + usedRackIds.size * 200 + usedRackPts * 3 + keepSynergy - usedRackJokers * 450;
 
   return {
     nextBoard,
@@ -1900,7 +1968,8 @@ function solveFastBaseline(boardGroups, rackTiles, allowRackJoker) {
   };
 }
 
-function solveRecombinationScope(boardGroups, rackTiles, allowRackJoker, maxActiveGroups, timeBudgetMs) {
+function solveRecombinationScope(boardGroups, rackTiles, allowRackJoker, maxActiveGroups, timeBudgetMs, options = {}) {
+  const { allowPureRackSets = true, maxUseCount = Infinity } = options;
   const rackColors = new Set(rackTiles.filter((t) => !t.isJoker).map((t) => t.color));
   const rackNums = new Set(rackTiles.filter((t) => !t.isJoker).map((t) => t.num));
   const hasRackJoker = allowRackJoker && rackTiles.some((t) => t.isJoker);
@@ -1971,28 +2040,46 @@ function solveRecombinationScope(boardGroups, rackTiles, allowRackJoker, maxActi
   }
 
   function evaluateSolution(usedRackCount, usedRackPts, usedRackJokers) {
+    if (usedRackCount > maxUseCount && usedRackCount < totalRack) return;
+
     const remOpt = new Int8Array(opt);
     const activeCopy = currentSets.map((s) => ({ ...s, types: [...s.types] }));
-    const activeExt = extendMetaListWithRack(activeCopy, remOpt);
+    const remainBudget1 = maxUseCount < Infinity ? Math.max(0, maxUseCount - usedRackCount) : Infinity;
+    const activeExt = extendMetaListWithRack(activeCopy, remOpt, remainBudget1);
 
     const untouchedCopy = untouchedMetas.map((m) => ({ ...m, types: [...m.types] }));
-    const untouchedExt = extendMetaListWithRack(untouchedCopy, remOpt);
+    const remainBudget2 = maxUseCount < Infinity ? Math.max(0, remainBudget1 - activeExt.extraCount) : Infinity;
+    const untouchedExt = extendMetaListWithRack(untouchedCopy, remOpt, remainBudget2);
 
-    const pureRes = solvePureSetsOnOpt(remOpt, allowRackJoker, 14);
-    for (const s of pureRes.sets) {
-      for (const tp of s.types) remOpt[tp]--;
+    const usedSoFar = usedRackCount + activeExt.extraCount + untouchedExt.extraCount;
+    const canTryPure = allowPureRackSets && (maxUseCount === Infinity || usedSoFar < maxUseCount);
+    const pureRes = canTryPure
+      ? solvePureSetsOnOpt(remOpt, allowRackJoker, 14)
+      : { sets: [], count: 0, pts: 0, jokers: 0, score: 0 };
+
+    if (pureRes.count > 0 && usedSoFar + pureRes.count > maxUseCount && usedSoFar + pureRes.count < totalRack) {
+      pureRes.sets = [];
+      pureRes.count = 0;
+      pureRes.pts = 0;
+      pureRes.jokers = 0;
+    } else {
+      for (const s of pureRes.sets) {
+        for (const tp of s.types) remOpt[tp]--;
+      }
     }
 
     const jWin = appendRackJokerIfWinning(activeCopy, activeExt.extensions, remOpt, allowRackJoker);
 
-    const totalUsed = usedRackCount + activeExt.extraCount + untouchedExt.extraCount + pureRes.count + jWin.count;
+    const totalUsed = usedSoFar + pureRes.count + jWin.count;
     if (totalUsed <= 0) return;
+
+    const isWin = totalUsed === totalRack;
+    if (!isWin && totalUsed > maxUseCount) return;
 
     const totalPts = usedRackPts + activeExt.extraPts + untouchedExt.extraPts + pureRes.pts + jWin.pts;
     const totalRackJokers = usedRackJokers + pureRes.jokers + jWin.jokers;
-    const isWin = totalUsed === totalRack;
     const keepSynergy = calcRackKeepSynergy(remOpt);
-    const score = (isWin ? 1000000 : 0) + totalUsed * 200 + totalPts * 3 + keepSynergy - totalRackJokers * 350;
+    const score = (isWin ? 1000000 : 0) + totalUsed * 200 + totalPts * 3 + keepSynergy - totalRackJokers * 450;
 
     if (score > bestScore) {
       bestScore = score;
@@ -2157,6 +2244,7 @@ function solveRecombinationScope(boardGroups, rackTiles, allowRackJoker, maxActi
   }
 
   if (usedRackIds.size === 0) return null;
+  if (!best.isWin && usedRackIds.size > maxUseCount) return null;
 
   const nextBoard = placeConcreteSetsPreservingBoard(boardGroups, concreteSets);
   if (!nextBoard) return null;
@@ -2174,18 +2262,18 @@ function solveRecombinationScope(boardGroups, rackTiles, allowRackJoker, maxActi
   };
 }
 
-function solveRecombinationPro(boardGroups, rackTiles, allowRackJoker) {
+function solveRecombinationPro(boardGroups, rackTiles, allowRackJoker, options = {}) {
   const candidates = [];
 
-  const fast = solveFastBaseline(boardGroups, rackTiles, allowRackJoker);
+  const fast = solveFastBaseline(boardGroups, rackTiles, allowRackJoker, options);
   if (fast) candidates.push(fast);
 
   if (boardGroups.length > 0 && !(fast && fast.isWin && fast.usedRackJokers === 0)) {
-    const smallScope = solveRecombinationScope(boardGroups, rackTiles, allowRackJoker, 5, 35);
+    const smallScope = solveRecombinationScope(boardGroups, rackTiles, allowRackJoker, 5, 35, options);
     if (smallScope) candidates.push(smallScope);
 
     if (boardGroups.length > 5 && !(smallScope && smallScope.isWin && smallScope.usedRackJokers === 0)) {
-      const largeScope = solveRecombinationScope(boardGroups, rackTiles, allowRackJoker, 9, 55);
+      const largeScope = solveRecombinationScope(boardGroups, rackTiles, allowRackJoker, 9, 55, options);
       if (largeScope) candidates.push(largeScope);
     }
   }
@@ -2340,18 +2428,19 @@ function executeAITurn(room) {
   const rackTiles = getRackTiles(ai);
   const threat = getOpponentThreatInfo(room, ai);
   const hasRackJoker = rackTiles.some((t) => t.isJoker);
-  const isEmergency = threat.minOpponentTiles <= 4 || threat.poolCount <= 8 || threat.isFinalRound;
+  const isCriticalEmergency = threat.minOpponentTiles <= 3 || threat.poolCount <= 6 || threat.isFinalRound;
 
   if (!ai.hasMelded) {
     // 1. 손패 조커 없이 첫 등록 탐색 우선
     let meld = solveInitialMeldInternal(rackTiles, false, 45);
-    // 2. 조커를 포함한 탐색은 승리 가능하거나 비상 상황일 때만 허용
+
+    // 2. 즉시 승리이거나 치명적 위기(상대 3장 이하 / 파이널 라운드 / 더미 6장 이하)일 때만 손패 조커 허용
     if ((!meld || !meld.isWin) && hasRackJoker) {
       const meldWithJoker = solveInitialMeldInternal(rackTiles, true, 45);
       if (meldWithJoker) {
         if (meldWithJoker.isWin) {
           meld = meldWithJoker;
-        } else if (!meld && (isEmergency || (threat.minOpponentTiles <= 6 && meldWithJoker.points >= 40))) {
+        } else if (!meld && isCriticalEmergency) {
           meld = meldWithJoker;
         }
       }
@@ -2359,16 +2448,14 @@ function executeAITurn(room) {
 
     if (meld && meld.sets.length > 0) {
       const remainingAfter = rackTiles.length - meld.tilesUsed;
-      // 메이드된 패 보관 전략: 승리/임박/대량 투하/위협 상황이 아니면 소규모 첫 등록 보류
-      const shouldPlayMeld =
-        meld.isWin ||
-        remainingAfter <= 4 ||
-        meld.tilesUsed >= 7 ||
-        threat.minOpponentTiles <= 6 ||
-        (threat.anyOpponentMelded && threat.minOpponentTiles <= 8) ||
-        threat.poolCount <= 12 ||
+      const isPressured =
+        threat.minOpponentTiles <= 4 ||
         threat.isFinalRound ||
-        rackTiles.length >= 16;
+        threat.poolCount <= 8 ||
+        rackTiles.length >= 16 ||
+        remainingAfter <= 3;
+      // 킵하는 플레이 90%, 10% 확률로 패를 풀어주면서 진행 (단, 즉시 승리/위기/과적 시 예외)
+      const shouldPlayMeld = meld.isWin || isPressured || Math.random() < 0.10;
 
       if (shouldPlayMeld) {
         const simBoard = cloneBoard(room.board);
@@ -2404,68 +2491,95 @@ function executeAITurn(room) {
             return;
           }
         }
+      } else {
+        ai.holdTurns = (ai.holdTurns || 0) + 1;
       }
     }
   } else {
     const boardGroups = getBoardGroups(room.board);
 
-    // 1. 조커 보존 탐색 (손패 조커 절대 미사용, 바닥 조커 스틸은 허용)
-    let solved = solveRecombinationPro(boardGroups, rackTiles, false);
+    // 1. 즉시 승리 가능 여부 최우선 탐색 (조커 미사용 -> 조커 사용 순)
+    let chosenMove = solveRecombinationPro(boardGroups, rackTiles, false);
+    if ((!chosenMove || !chosenMove.isWin) && hasRackJoker) {
+      const winWithJoker = solveRecombinationPro(boardGroups, rackTiles, true);
+      if (winWithJoker && winWithJoker.isWin) {
+        chosenMove = winWithJoker;
+      } else if (
+        isCriticalEmergency &&
+        winWithJoker &&
+        (!chosenMove || winWithJoker.usedCount >= chosenMove.usedCount + 2 || threat.isFinalRound)
+      ) {
+        chosenMove = winWithJoker;
+      }
+    }
 
-    // 2. 손패 조커 사용은 (a) 즉시 승리 가능하거나 (b) 비상 상황일 때만 탐색
-    if (hasRackJoker && (!solved || !solved.isWin)) {
-      const solvedWithJoker = solveRecombinationPro(boardGroups, rackTiles, true);
-      if (solvedWithJoker) {
-        if (solvedWithJoker.isWin) {
-          solved = solvedWithJoker;
-        } else if (
-          isEmergency &&
-          solvedWithJoker.usedRackJokers > 0 &&
-          (!solved || solvedWithJoker.usedCount >= solved.usedCount + 2)
-        ) {
-          solved = solvedWithJoker;
+    let finalPlay = null;
+
+    if (chosenMove && chosenMove.isWin) {
+      // 즉시 승리 가능 시 100% 투하
+      finalPlay = chosenMove;
+    } else if (isCriticalEmergency) {
+      // 파이널 라운드 / 상대 3장 이하 등 치명적 위기 시 최선 수 투하
+      finalPlay = chosenMove;
+    } else {
+      // 평상시 고수 전략:
+      // - 조커는 100% 킵
+      // - 메이드된 패(pureSets)는 최대한 킵하고, 풀 때는 1~2개 사석 위주로 소량 방출
+      const paceMove = solveRecombinationPro(boardGroups, rackTiles, false, {
+        allowPureRackSets: false,
+        maxUseCount: 2,
+      });
+      const smallMove = paceMove || solveRecombinationPro(boardGroups, rackTiles, false, {
+        allowPureRackSets: rackTiles.length <= 4,
+        maxUseCount: 2,
+      });
+
+      if (rackTiles.length <= 7) {
+        // 장수가 얼마 안 남았을 때: 1장 이하 마무리가 아니면 1~2개씩만 풀면서 페이스 유지
+        if (chosenMove && rackTiles.length - chosenMove.usedCount <= 1) {
+          finalPlay = chosenMove;
+        } else if (smallMove) {
+          const paceProb = threat.minOpponentTiles <= 5 ? 0.45 : 0.15;
+          if (Math.random() < paceProb) {
+            finalPlay = smallMove;
+          }
+        } else if (chosenMove && threat.minOpponentTiles <= 5 && chosenMove.usedCount <= 3) {
+          finalPlay = chosenMove;
+        }
+      } else if (rackTiles.length >= 15) {
+        // 손패가 과도하게 많을 때만 과부하 방지용 소량 방출
+        finalPlay = smallMove || chosenMove;
+      } else {
+        // 일반 중반전: 킵하는 플레이 90%, 10%만 패를 살짝 풀어주면서 진행
+        if (Math.random() < 0.10) {
+          finalPlay = smallMove || (chosenMove && chosenMove.usedCount <= 3 ? chosenMove : null);
         }
       }
     }
 
-    if (solved && solved.usedRackIds.size > 0) {
-      const remainingAfter = rackTiles.length - solved.usedCount;
-      // 메이드된 패 보관 후 한방 투하 전략
-      const shouldPlayNow =
-        solved.isWin ||
-        remainingAfter <= 3 ||
-        solved.usedCount >= 4 ||
-        solved.usedPoints >= 35 ||
-        threat.minOpponentTiles <= 6 ||
-        threat.poolCount <= 12 ||
-        threat.isFinalRound ||
-        rackTiles.length >= 11 ||
-        (ai.holdTurns || 0) >= 2;
+    if (finalPlay && finalPlay.usedRackIds.size > 0) {
+      const nextRack = ai.rack.map((t) => (t && finalPlay.usedRackIds.has(t.id) ? null : t));
+      const verified = verifyBoardAndRackMove(room, ai, finalPlay.nextBoard, nextRack);
+      if (verified) {
+        ai.holdTurns = 0;
+        const count = finalPlay.usedRackIds.size;
+        const recombined = finalPlay.recombined;
 
-      if (shouldPlayNow) {
-        const nextRack = ai.rack.map((t) => (t && solved.usedRackIds.has(t.id) ? null : t));
-        const verified = verifyBoardAndRackMove(room, ai, solved.nextBoard, nextRack);
-        if (verified) {
-          ai.holdTurns = 0;
-          const count = solved.usedRackIds.size;
-          const recombined = solved.recombined;
-
-          animateAIMoveToTarget(room, ai, verified.board, solved.usedRackIds, () => {
-            room.consecutivePasses = 0;
-            if (getRackTiles(ai).length === 0) {
-              triggerGameOver(room, ai, `${actorLabel} 승리!`);
-              return;
-            }
-            const msg = recombined
-              ? `${actorLabel}님이 바닥 패를 재조합해 타일 ${count}개를 내려놓았습니다! 🧠`
-              : `${actorLabel}님이 타일 ${count}개를 내려놓았습니다.`;
-            advanceToNextPlayer(room, { msg, tone: 'info' });
-          });
-          return;
-        }
-      } else {
-        ai.holdTurns = (ai.holdTurns || 0) + 1;
+        animateAIMoveToTarget(room, ai, verified.board, finalPlay.usedRackIds, () => {
+          room.consecutivePasses = 0;
+          if (getRackTiles(ai).length === 0) {
+            triggerGameOver(room, ai, `${actorLabel} 승리!`);
+            return;
+          }
+          const msg = recombined
+            ? `${actorLabel}님이 바닥 패를 재조합해 타일 ${count}개를 내려놓았습니다! 🧠`
+            : `${actorLabel}님이 타일 ${count}개를 내려놓았습니다.`;
+          advanceToNextPlayer(room, { msg, tone: 'info' });
+        });
+        return;
       }
+    } else {
+      ai.holdTurns = (ai.holdTurns || 0) + 1;
     }
   }
 
@@ -2572,6 +2686,89 @@ function cleanupRoomIfEmpty(code) {
   }
 }
 
+function leaveCurrentRoom(socket) {
+  const code = socket.data.roomCode;
+  const sid = socket.data.sessionId;
+  if (!code) return;
+  socket.leave(code);
+  socket.data.roomCode = null;
+
+  const room = rooms.get(code);
+  if (!room) return;
+
+  // 1. 관전자가 떠나는 경우
+  const specIdx = (room.spectators || []).findIndex((s) => s.sessionId === sid);
+  if (specIdx !== -1) {
+    const spec = room.spectators[specIdx];
+    room.spectators.splice(specIdx, 1);
+    broadcastRoom(room, { msg: `👀 ${spec.name}님이 관전을 종료했습니다.`, tone: 'info' });
+    broadcastLobbyUpdate();
+    cleanupRoomIfEmpty(code);
+    return;
+  }
+
+  // 2. 대기실 플레이어가 떠나는 경우
+  if (room.phase === 'waiting') {
+    room.players = room.players.filter((p) => p.sessionId !== sid);
+    if (room.players.length === 0) {
+      clearRoomTimers(room);
+      rooms.delete(code);
+      pushLobbySystemMessage(`⛔ 게임방 [${code}]이 종료되었습니다.`);
+      broadcastLobbyUpdate();
+      return;
+    }
+    if (room.hostSessionId === sid) {
+      room.hostSessionId = room.players[0].sessionId;
+    }
+    broadcastRoom(room);
+    broadcastLobbyUpdate();
+    return;
+  }
+
+  // 3. 게임 중 / 종료 화면에서 플레이어가 떠나는 경우 -> 컴퓨터가 이어서 플레이하며, 복귀 시 이어하기 가능
+  const p = room.players.find((x) => x.sessionId === sid);
+  if (p) {
+    p.connected = false;
+    p.socketId = null;
+    p.hasLeft = true;
+
+    if (room.hostSessionId === sid) {
+      const nextHost = room.players.find((x) => !x.isAI && x.connected && x.sessionId !== sid);
+      if (nextHost) {
+        room.hostSessionId = nextHost.sessionId;
+      }
+    }
+
+    if (!hasAnyConnectedHuman(room)) {
+      clearRoomTimers(room);
+      cleanupRoomIfEmpty(code);
+      broadcastLobbyUpdate();
+      return;
+    }
+
+    if (room.phase === 'playing' && room.players[room.currentPlayerIndex]?.sessionId === sid) {
+      if (room.turnSnapshot) {
+        room.board = cloneBoard(room.turnSnapshot.board);
+        p.rack = cloneRack(room.turnSnapshot.rack);
+      }
+      clearRoomTimers(room);
+      broadcastRoom(room, { msg: `${p.name}님이 방을 떠나 🤖 컴퓨터가 이어서 플레이합니다.`, tone: 'info' });
+      room.aiTimeout = setTimeout(() => {
+        try {
+          if (room.phase === 'playing' && room.players[room.currentPlayerIndex] === p) {
+            executeAITurn(room);
+          }
+        } catch (err) {
+          console.error('[LeftPlayerAIError]', err);
+        }
+      }, 900);
+    } else {
+      broadcastRoom(room, { msg: `${p.name}님이 방을 떠났습니다. (차례 시 🤖 컴퓨터가 이어서 플레이합니다)`, tone: 'info' });
+    }
+    broadcastLobbyUpdate();
+  }
+}
+
 io.on('connection', (socket) => {
   socket.on('lobby:enter', ({ name, sessionId } = {}, cb = () => {}) => {
     const cleanName = String(name || '플레이어').trim().slice(0, 14) || '플레이어';
@@ -2629,6 +2826,13 @@ io.on('connection', (socket) => {
     const cleanName = String(name || socket.data.playerName || '플레이어').trim().slice(0, 14) || '플레이어';
     const maxP = Math.max(2, Math.min(4, parseInt(maxPlayers, 10) || 4));
     const sid = String(sessionId || socket.id);
+
+    socket.data.sessionId = sid;
+    socket.data.playerName = cleanName;
+    if (socket.data.roomCode) {
+      leaveCurrentRoom(socket);
+    }
+
     const code = generateRoomCode();
 
     const room = {
@@ -2674,8 +2878,6 @@ io.on('connection', (socket) => {
 
     rooms.set(code, room);
     socket.data.roomCode = code;
-    socket.data.sessionId = sid;
-    socket.data.playerName = cleanName;
     socket.join('lobby');
     socket.join(code);
 
@@ -2708,6 +2910,16 @@ io.on('connection', (socket) => {
       }
     }
 
+    if (!existing && room.phase === 'waiting' && room.players.length >= room.maxPlayers) {
+      return cb({ error: '방 정원이 가득 찼습니다.' });
+    }
+
+    socket.data.sessionId = sid;
+    socket.data.playerName = cleanName;
+    if (socket.data.roomCode && socket.data.roomCode !== cleanCode) {
+      leaveCurrentRoom(socket);
+    }
+
     if (existing) {
       const wasAway = existing.hasLeft || !existing.connected;
       existing.socketId = socket.id;
@@ -2725,8 +2937,6 @@ io.on('connection', (socket) => {
         room.cleanupTimeout = null;
       }
       socket.data.roomCode = cleanCode;
-      socket.data.sessionId = sid;
-      socket.data.playerName = cleanName;
       socket.join('lobby');
       socket.join(cleanCode);
 
@@ -2779,8 +2989,6 @@ io.on('connection', (socket) => {
         room.cleanupTimeout = null;
       }
       socket.data.roomCode = cleanCode;
-      socket.data.sessionId = sid;
-      socket.data.playerName = cleanName;
       socket.join('lobby');
       socket.join(cleanCode);
 
@@ -2791,10 +2999,6 @@ io.on('connection', (socket) => {
     }
 
     // 3. 대기실 입장
-    if (room.players.length >= room.maxPlayers) {
-      return cb({ error: '방 정원이 가득 찼습니다.' });
-    }
-
     room.players.push({
       sessionId: sid,
       socketId: socket.id,
@@ -2812,8 +3016,6 @@ io.on('connection', (socket) => {
       room.cleanupTimeout = null;
     }
     socket.data.roomCode = cleanCode;
-    socket.data.sessionId = sid;
-    socket.data.playerName = cleanName;
     socket.join('lobby');
     socket.join(cleanCode);
 
@@ -3032,86 +3234,7 @@ io.on('connection', (socket) => {
   });
 
   socket.on('room:leave', () => {
-    const code = socket.data.roomCode;
-    const sid = socket.data.sessionId;
-    if (!code) return;
-    socket.leave(code);
-    socket.data.roomCode = null;
-
-    const room = rooms.get(code);
-    if (!room) return;
-
-    // 1. 관전자가 떠나는 경우
-    const specIdx = (room.spectators || []).findIndex((s) => s.sessionId === sid);
-    if (specIdx !== -1) {
-      const spec = room.spectators[specIdx];
-      room.spectators.splice(specIdx, 1);
-      broadcastRoom(room, { msg: `👀 ${spec.name}님이 관전을 종료했습니다.`, tone: 'info' });
-      broadcastLobbyUpdate();
-      cleanupRoomIfEmpty(code);
-      return;
-    }
-
-    // 2. 대기실 플레이어가 떠나는 경우
-    if (room.phase === 'waiting') {
-      room.players = room.players.filter((p) => p.sessionId !== sid);
-      if (room.players.length === 0) {
-        clearRoomTimers(room);
-        rooms.delete(code);
-        pushLobbySystemMessage(`⛔ 게임방 [${code}]이 종료되었습니다.`);
-        broadcastLobbyUpdate();
-        return;
-      }
-      if (room.hostSessionId === sid) {
-        room.hostSessionId = room.players[0].sessionId;
-      }
-      broadcastRoom(room);
-      broadcastLobbyUpdate();
-      return;
-    }
-
-    // 3. 게임 중 / 종료 화면에서 플레이어가 떠나는 경우 -> 컴퓨터가 이어서 플레이하며, 복귀 시 이어하기 가능
-    const p = room.players.find((x) => x.sessionId === sid);
-    if (p) {
-      p.connected = false;
-      p.socketId = null;
-      p.hasLeft = true;
-
-      if (room.hostSessionId === sid) {
-        const nextHost = room.players.find((x) => !x.isAI && x.connected && x.sessionId !== sid);
-        if (nextHost) {
-          room.hostSessionId = nextHost.sessionId;
-        }
-      }
-
-      if (!hasAnyConnectedHuman(room)) {
-        clearRoomTimers(room);
-        cleanupRoomIfEmpty(code);
-        broadcastLobbyUpdate();
-        return;
-      }
-
-      if (room.phase === 'playing' && room.players[room.currentPlayerIndex]?.sessionId === sid) {
-        if (room.turnSnapshot) {
-          room.board = cloneBoard(room.turnSnapshot.board);
-          p.rack = cloneRack(room.turnSnapshot.rack);
-        }
-        clearRoomTimers(room);
-        broadcastRoom(room, { msg: `${p.name}님이 방을 떠나 🤖 컴퓨터가 이어서 플레이합니다.`, tone: 'info' });
-        room.aiTimeout = setTimeout(() => {
-          try {
-            if (room.phase === 'playing' && room.players[room.currentPlayerIndex] === p) {
-              executeAITurn(room);
-            }
-          } catch (err) {
-            console.error('[LeftPlayerAIError]', err);
-          }
-        }, 900);
-      } else {
-        broadcastRoom(room, { msg: `${p.name}님이 방을 떠났습니다. (차례 시 🤖 컴퓨터가 이어서 플레이합니다)`, tone: 'info' });
-      }
-      broadcastLobbyUpdate();
-    }
+    leaveCurrentRoom(socket);
   });
 
   socket.on('disconnect', () => {
