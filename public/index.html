@@ -707,6 +707,7 @@
       myRack: Array(20).fill(null), playedFromRackIds: new Set(), recentAITileIds: new Set(),
       prevRecentAITileIds: new Set(), newlyHighlightedAIIds: new Set(), hasBoardChanged: false, evalState: null, gameOverData: null,
       viewColStart: 0, viewRowStart: 0, viewCols: 22, viewRows: 8, cellW: 48, cellH: 66, rowGap: 16, rowStep: 82,
+      peakViewCols: 0, peakViewRows: 0, lockedMaxCellW: Infinity, lastLayoutAvailW: 0,
     };
 
     const interact = {
@@ -1348,8 +1349,16 @@
       }
       if (!bestPlan) return false;
 
-      const colOffset = Math.max(0, Math.floor((GRID_COLS - bestPlan.targetCols) / 2));
-      const rowOffset = Math.max(0, Math.floor((GRID_ROWS - bestPlan.usedRows) / 2));
+      const targetWindowCols = state.peakViewCols > 0 ? Math.max(bestPlan.targetCols, state.peakViewCols) : bestPlan.targetCols;
+      const targetWindowRows = state.peakViewRows > 0 ? Math.max(bestPlan.usedRows, state.peakViewRows) : bestPlan.usedRows;
+      const baseColStart = state.peakViewCols > 0 && state.viewColStart + targetWindowCols <= GRID_COLS
+        ? state.viewColStart
+        : Math.max(0, Math.floor((GRID_COLS - targetWindowCols) / 2));
+      const baseRowStart = state.peakViewRows > 0 && state.viewRowStart + targetWindowRows <= GRID_ROWS
+        ? state.viewRowStart
+        : Math.max(0, Math.floor((GRID_ROWS - targetWindowRows) / 2));
+      const colOffset = Math.max(0, Math.min(GRID_COLS - bestPlan.targetCols, baseColStart + Math.floor((targetWindowCols - bestPlan.targetCols) / 2)));
+      const rowOffset = Math.max(0, Math.min(GRID_ROWS - bestPlan.usedRows, baseRowStart + Math.floor((targetWindowRows - bestPlan.usedRows) / 2)));
       const nextBoard = Array.from({ length: GRID_ROWS }, () => Array(GRID_COLS).fill(null));
       for (const item of bestPlan.placed) {
         for (let i = 0; i < item.tiles.length; i++) nextBoard[rowOffset + item.row][colOffset + item.col + i] = item.tiles[i];
@@ -1385,10 +1394,11 @@
       return (nextCheck.valid && nextCheck.type === 'group') ? { newTiles } : null;
     }
 
-    function findNearestEmptySpotOn(board, prefRow, prefCol, len, ignoreIds = new Set(), colMin = 0, colMax = GRID_COLS - 1) {
+    function findNearestEmptySpotOn(board, prefRow, prefCol, len, ignoreIds = new Set(), colMin = 0, colMax = GRID_COLS - 1, rowMin = 0, rowMax = GRID_ROWS - 1) {
       let bestWithGap = null, bestGapDist = Infinity, bestAny = null, bestAnyDist = Infinity;
       const maxStart = Math.min(GRID_COLS - len, colMax - len + 1);
-      for (let r = 0; r < GRID_ROWS; r++) {
+      const rStart = Math.max(0, rowMin), rEnd = Math.min(GRID_ROWS - 1, rowMax);
+      for (let r = rStart; r <= rEnd; r++) {
         for (let c = Math.max(0, colMin); c <= maxStart; c++) {
           if (!isAreaFreeOn(board, r, c, len, ignoreIds)) continue;
           const dist = Math.hypot(c - prefCol, (r - prefRow) * 2.2);
@@ -1401,8 +1411,12 @@
     }
 
     function findNearestEmptySpot(prefRow, prefCol, len, ignoreIds = new Set()) {
-      if (layoutMode !== 'desktop' && state.viewCols < GRID_COLS) {
-        const localSpot = findNearestEmptySpotOn(state.board, prefRow, prefCol, len, ignoreIds, state.viewColStart, state.viewColStart + state.viewCols - 1);
+      if (state.viewCols < GRID_COLS || state.viewRows < GRID_ROWS) {
+        const localSpot = findNearestEmptySpotOn(
+          state.board, prefRow, prefCol, len, ignoreIds,
+          state.viewColStart, state.viewColStart + state.viewCols - 1,
+          state.viewRowStart, state.viewRowStart + state.viewRows - 1
+        );
         if (localSpot) return localSpot;
       }
       return findNearestEmptySpotOn(state.board, prefRow, prefCol, len, ignoreIds);
@@ -1420,20 +1434,38 @@
           } else c++;
         }
       }
-      const nextBoard = Array.from({ length: GRID_ROWS }, () => Array(GRID_COLS).fill(null));
-      const rowLimit = (layoutMode !== 'desktop' && state.viewCols < GRID_COLS) ? Math.max(neededLen, state.viewCols) : GRID_COLS;
-      const colOffset = Math.max(0, Math.floor((GRID_COLS - rowLimit) / 2));
-      let curR = 0, curC = 0;
-      for (const g of groups) {
-        if (curC > 0 && curC + g.length > rowLimit) { curR++; curC = 0; }
-        if (curR >= GRID_ROWS || curC + g.length > rowLimit) return null;
-        for (let i = 0; i < g.length; i++) nextBoard[curR][colOffset + curC + i] = g[i];
-        curC += g.length + 1;
-        if (curC >= rowLimit) { curR++; curC = 0; }
+
+      const attempts = [];
+      if (state.viewCols < GRID_COLS || state.viewRows < GRID_ROWS) {
+        const colLimit = Math.max(neededLen, state.viewCols);
+        attempts.push({
+          colLimit,
+          rowLimit: state.viewRows,
+          colOffset: Math.min(Math.max(0, state.viewColStart), Math.max(0, GRID_COLS - colLimit)),
+          rowOffset: Math.min(Math.max(0, state.viewRowStart), Math.max(0, GRID_ROWS - state.viewRows)),
+        });
       }
-      const spot = findNearestEmptySpotOn(nextBoard, curR, colOffset + curC, neededLen, new Set(), colOffset, colOffset + rowLimit - 1)
-        || findNearestEmptySpotOn(nextBoard, curR, colOffset + curC, neededLen);
-      return spot ? { board: nextBoard, spot } : null;
+      attempts.push({ colLimit: GRID_COLS, rowLimit: GRID_ROWS, colOffset: 0, rowOffset: 0 });
+
+      for (const cfg of attempts) {
+        const nextBoard = Array.from({ length: GRID_ROWS }, () => Array(GRID_COLS).fill(null));
+        let curR = 0, curC = 0, fit = true;
+        for (const g of groups) {
+          if (curC > 0 && curC + g.length > cfg.colLimit) { curR++; curC = 0; }
+          if (curR >= cfg.rowLimit || curC + g.length > cfg.colLimit) { fit = false; break; }
+          for (let i = 0; i < g.length; i++) nextBoard[cfg.rowOffset + curR][cfg.colOffset + curC + i] = g[i];
+          curC += g.length + 1;
+          if (curC >= cfg.colLimit) { curR++; curC = 0; }
+        }
+        if (!fit) continue;
+        const spot = findNearestEmptySpotOn(
+          nextBoard, cfg.rowOffset + curR, cfg.colOffset + curC, neededLen, new Set(),
+          cfg.colOffset, cfg.colOffset + cfg.colLimit - 1,
+          cfg.rowOffset, cfg.rowOffset + cfg.rowLimit - 1
+        );
+        if (spot) return { board: nextBoard, spot };
+      }
+      return null;
     }
 
     function getGroupsOnRow(board, row, ignoreIds = new Set()) {
@@ -1495,25 +1527,34 @@
     }
 
     function planLocalHorizontalOrAdjacentRowPlace(targetRow, targetCol, tilesToPlace, ignoreIds = new Set(), fRow = targetRow, preferFixedAnchor = false) {
-      const useWindow = layoutMode !== 'desktop' && state.viewCols < GRID_COLS;
-      const winMin = useWindow ? state.viewColStart : 0;
-      const winMax = useWindow ? (state.viewColStart + state.viewCols - 1) : (GRID_COLS - 1);
-      const passes = useWindow ? [[winMin, winMax], [0, GRID_COLS - 1]] : [[0, GRID_COLS - 1]];
+      const hasSubWindow = state.viewCols < GRID_COLS || state.viewRows < GRID_ROWS;
+      const winColMin = state.viewColStart;
+      const winColMax = Math.min(GRID_COLS - 1, state.viewColStart + state.viewCols - 1);
+      const winRowMin = state.viewRowStart;
+      const winRowMax = Math.min(GRID_ROWS - 1, state.viewRowStart + state.viewRows - 1);
+      const passes = hasSubWindow
+        ? [
+            { cMin: winColMin, cMax: winColMax, rMin: winRowMin, rMax: winRowMax },
+            { cMin: 0, cMax: GRID_COLS - 1, rMin: 0, rMax: GRID_ROWS - 1 },
+          ]
+        : [{ cMin: 0, cMax: GRID_COLS - 1, rMin: 0, rMax: GRID_ROWS - 1 }];
 
-      for (const [cMin, cMax] of passes) {
+      for (const { cMin, cMax, rMin, rMax } of passes) {
         const clampedCol = Math.max(cMin, Math.min(cMax - tilesToPlace.length + 1, targetCol));
-        if (clampedCol >= cMin) {
+        if (clampedCol < cMin) continue;
+
+        if (targetRow >= rMin && targetRow <= rMax) {
           const sameRow = planHorizontalPackOnRow(state.board, targetRow, clampedCol, tilesToPlace, ignoreIds, preferFixedAnchor, cMin, cMax);
           if (sameRow) return { row: sameRow.row, col: sameRow.col, nextBoard: sameRow.nextBoard, pushedHorizontally: sameRow.movedCount > 0, movedAdjRow: false, adjDir: null };
+        }
 
-          const preferUpFirst = fRow < targetRow;
-          for (let dist = 1; dist < GRID_ROWS; dist++) {
-            const pair = preferUpFirst ? [targetRow - dist, targetRow + dist] : [targetRow + dist, targetRow - dist];
-            for (const altRow of pair) {
-              if (altRow < 0 || altRow >= GRID_ROWS) continue;
-              const res = planHorizontalPackOnRow(state.board, altRow, clampedCol, tilesToPlace, ignoreIds, false, cMin, cMax);
-              if (res) return { row: res.row, col: res.col, nextBoard: res.nextBoard, pushedHorizontally: res.movedCount > 0, movedAdjRow: true, adjDir: altRow < targetRow ? 'up' : 'down' };
-            }
+        const preferUpFirst = fRow < targetRow;
+        for (let dist = 1; dist < GRID_ROWS; dist++) {
+          const pair = preferUpFirst ? [targetRow - dist, targetRow + dist] : [targetRow + dist, targetRow - dist];
+          for (const altRow of pair) {
+            if (altRow < rMin || altRow > rMax) continue;
+            const res = planHorizontalPackOnRow(state.board, altRow, clampedCol, tilesToPlace, ignoreIds, false, cMin, cMax);
+            if (res) return { row: res.row, col: res.col, nextBoard: res.nextBoard, pushedHorizontally: res.movedCount > 0, movedAdjRow: true, adjDir: altRow < targetRow ? 'up' : 'down' };
           }
         }
       }
@@ -1681,6 +1722,11 @@
       const aspect = 1.38;
       const gapRatio = isCompact ? 0.16 : 0.22;
 
+      if (state.lastLayoutAvailW && Math.abs(availW - state.lastLayoutAvailW) > 24) {
+        state.lockedMaxCellW = Infinity;
+      }
+      state.lastLayoutAvailW = availW;
+
       if (!lockScale) {
         let minC = GRID_COLS, maxC = -1, minR = GRID_ROWS, maxR = -1, tileCount = 0;
         for (let r = 0; r < GRID_ROWS; r++) {
@@ -1700,10 +1746,12 @@
 
         const fitCols = Math.min(GRID_COLS, Math.max(isCompact ? 9 : 14, Math.floor(availW / targetTileW)));
         const fitRows = Math.min(GRID_ROWS, Math.max(isCompact ? 5 : 6, Math.floor((availH + targetGap) / (targetTileH + targetGap))));
+        const prevColStart = state.viewColStart;
+        const prevRowStart = state.viewRowStart;
 
         if (tileCount === 0) {
-          state.viewCols = fitCols;
-          state.viewRows = fitRows;
+          state.viewCols = Math.min(GRID_COLS, Math.max(fitCols, state.peakViewCols || 0));
+          state.viewRows = Math.min(GRID_ROWS, Math.max(fitRows, state.peakViewRows || 0));
           state.viewColStart = Math.floor((GRID_COLS - state.viewCols) / 2);
           state.viewRowStart = Math.max(0, Math.floor((GRID_ROWS - state.viewRows) / 2));
         } else {
@@ -1714,11 +1762,14 @@
           const spanCols = Math.max(fitCols, rawSpanCols + padCol * 2);
           const spanRows = Math.max(fitRows, rawSpanRows + padRow * 2);
 
-          state.viewCols = Math.min(GRID_COLS, spanCols);
-          state.viewRows = Math.min(GRID_ROWS, spanRows);
+          state.viewCols = Math.min(GRID_COLS, Math.max(spanCols, state.peakViewCols || 0));
+          state.viewRows = Math.min(GRID_ROWS, Math.max(spanRows, state.peakViewRows || 0));
 
-          let colStart = Math.max(0, Math.min(GRID_COLS - state.viewCols, Math.round((minC + maxC) / 2 - state.viewCols / 2)));
-          let rowStart = Math.max(0, Math.min(GRID_ROWS - state.viewRows, Math.round((minR + maxR) / 2 - state.viewRows / 2)));
+          const prevFitsCols = state.peakViewCols > 0 && prevColStart >= 0 && prevColStart + state.viewCols <= GRID_COLS && minC >= prevColStart && maxC < prevColStart + state.viewCols;
+          const prevFitsRows = state.peakViewRows > 0 && prevRowStart >= 0 && prevRowStart + state.viewRows <= GRID_ROWS && minR >= prevRowStart && maxR < prevRowStart + state.viewRows;
+
+          let colStart = prevFitsCols ? prevColStart : Math.max(0, Math.min(GRID_COLS - state.viewCols, Math.round((minC + maxC) / 2 - state.viewCols / 2)));
+          let rowStart = prevFitsRows ? prevRowStart : Math.max(0, Math.min(GRID_ROWS - state.viewRows, Math.round((minR + maxR) / 2 - state.viewRows / 2)));
           if (minR < rowStart) rowStart = minR;
           if (maxR >= rowStart + state.viewRows) rowStart = Math.max(0, maxR - state.viewRows + 1);
           if (minC < colStart) colStart = minC;
@@ -1727,12 +1778,23 @@
           state.viewColStart = colStart;
           state.viewRowStart = rowStart;
         }
+
+        if (state.phase === 'playing') {
+          state.peakViewCols = Math.max(state.peakViewCols || 0, state.viewCols);
+          state.peakViewRows = Math.max(state.peakViewRows || 0, state.viewRows);
+        }
       }
 
       const maxCellW = Math.floor(availW / state.viewCols);
       const totalRowFactor = state.viewRows + Math.max(0, state.viewRows - 1) * gapRatio;
       const maxCellH = Math.floor(availH / totalRowFactor);
-      const cellW = Math.max(12, Math.min(58, maxCellW, Math.floor(maxCellH / aspect)));
+      let cellW = Math.max(12, Math.min(58, maxCellW, Math.floor(maxCellH / aspect)));
+      if (state.phase === 'playing' && Number.isFinite(state.lockedMaxCellW)) {
+        cellW = Math.min(cellW, state.lockedMaxCellW);
+      }
+      if (state.phase === 'playing') {
+        state.lockedMaxCellW = Math.min(state.lockedMaxCellW, cellW);
+      }
       const cellH = Math.max(17, Math.min(maxCellH, Math.round(cellW * aspect)));
       const rowGap = Math.max(isCompact ? 5 : 10, Math.round(cellH * gapRatio));
 
@@ -2484,6 +2546,10 @@
       }
 
       const prevPhase = state.phase;
+      if (payload.phase === 'waiting' || (payload.phase === 'playing' && prevPhase !== 'playing')) {
+        state.peakViewCols = 0; state.peakViewRows = 0; state.lockedMaxCellW = Infinity; state.lastLayoutAvailW = 0;
+      }
+
       state.code = payload.code; state.phase = payload.phase; state.maxPlayers = payload.maxPlayers;
       state.hostSessionId = payload.hostSessionId; state.players = payload.players || [];
       state.myPlayerIndex = payload.myPlayerIndex; state.isSpectator = Boolean(payload.isSpectator);
@@ -2680,6 +2746,7 @@
       state.code = null; state.phase = 'lobby';
       state.isSpectator = false; state.spectatorViewingIdx = 0; state.spectatorCount = 0; state.spectators = [];
       state.prevRecentAITileIds = new Set(); state.newlyHighlightedAIIds = new Set();
+      state.peakViewCols = 0; state.peakViewRows = 0; state.lockedMaxCellW = Infinity; state.lastLayoutAvailW = 0;
       showChatLobbyView();
     }
 
