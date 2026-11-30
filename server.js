@@ -787,7 +787,8 @@ function startTurn(room) {
       const remaining = Math.max(0, Math.ceil((room.turnDeadline - Date.now()) / 1000));
       room.timeLeft = remaining;
       broadcastTimer(room);
-      if (remaining <= 0) {
+      const aiStepping = Array.isArray(room.aiStepTimeouts) && room.aiStepTimeouts.length > 0;
+      if (remaining <= 0 && !aiStepping) {
         handleTurnTimeout(room);
       }
     } catch (err) {
@@ -2359,11 +2360,6 @@ function buildAnimatedMoveSteps(startBoard, targetBoard, usedRackIds) {
 }
 
 function animateAIMoveToTarget(room, ai, targetBoard, usedRackIds, onComplete) {
-  if (room.timerInterval) {
-    clearInterval(room.timerInterval);
-    room.timerInterval = null;
-  }
-
   const actions = buildAnimatedMoveSteps(room.board, targetBoard, usedRackIds);
   const totalSteps = actions.length;
   const stepDelay = totalSteps <= 4 ? 620 : totalSteps <= 8 ? 500 : 400;
@@ -2385,6 +2381,9 @@ function animateAIMoveToTarget(room, ai, targetBoard, usedRackIds, onComplete) {
         ai.rack = ai.rack.map((t) => (t && t.id === act.tile.id ? null : t));
       }
 
+      if (room.turnDeadline) {
+        room.timeLeft = Math.max(0, Math.ceil((room.turnDeadline - Date.now()) / 1000));
+      }
       highlightedIds.add(act.tile.id);
       room.recentAITileIds = new Set(highlightedIds);
       broadcastRoom(room);
