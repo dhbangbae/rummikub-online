@@ -61,6 +61,7 @@ function getPublicRoomsList() {
     list.push({
       code: room.code,
       phase: room.phase,
+      gameMode: room.gameMode || 'practice',
       hostName: host ? host.name : '방장',
       playerCount: room.players.length,
       maxPlayers: room.maxPlayers,
@@ -538,7 +539,7 @@ function sortInitialRack(player) {
 
 // ==================== STATE BROADCASTING ====================
 function getRotationInfo(room) {
-  if (!room.rotationState) return null;
+  if (room.gameMode !== 'tournament' || !room.rotationState) return null;
   const pat = ROTATION_PATTERNS[room.rotationState.gameInCycle - 1] || ROTATION_PATTERNS[0];
   return {
     cycle: room.rotationState.cycle,
@@ -553,12 +554,15 @@ function buildRoomPayloadFor(room, targetSessionId) {
   const spectators = room.spectators || [];
   const isSpectator = meIdx === -1 && spectators.some((s) => s.sessionId === targetSessionId);
   const evalRes = room.phase === 'playing' ? evaluateTurnState(room) : null;
+  const finishedSets = Array.isArray(room.setScoreHistory) ? room.setScoreHistory.length : 0;
 
   return {
     code: room.code,
     phase: room.phase,
     maxPlayers: room.maxPlayers,
     aiDifficulty: room.aiDifficulty || 'pro',
+    gameMode: room.gameMode || 'practice',
+    currentSetNumber: room.phase === 'playing' ? finishedSets + 1 : Math.max(1, finishedSets),
     rotationInfo: getRotationInfo(room),
     hostSessionId: room.hostSessionId,
     currentPlayerIndex: room.currentPlayerIndex,
@@ -676,10 +680,16 @@ function closeRoomCompletely(room, message = '방 개설자가 방을 종료했�
   broadcastLobbyUpdate();
 }
 
-function startGameInRoom(room, fillWithAI = false, isPlayAgain = false) {
+function startGameInRoom(room, fillWithAI = false, isPlayAgain = false, requestedMode = null) {
   clearRoomTimers(room);
 
   room.aiDifficulty = 'pro';
+  if (requestedMode === 'tournament' || requestedMode === 'practice') {
+    room.gameMode = requestedMode;
+  } else if (!room.gameMode) {
+    room.gameMode = 'practice';
+  }
+  const isTournament = room.gameMode === 'tournament';
 
   const prevExistingAIs = room.players.filter((p) => p.isAI);
   const prevSessionIds = Array.isArray(room.lastPlayerSessionIds) ? room.lastPlayerSessionIds : [];
@@ -768,6 +778,7 @@ function startGameInRoom(room, fillWithAI = false, isPlayAgain = false) {
     prevSessionIds.every((sid) => currentSids.has(sid));
 
   const canContinueRotation =
+    isTournament &&
     sameParticipants &&
     room.players.length === 4 &&
     room.rotationState &&
@@ -777,10 +788,21 @@ function startGameInRoom(room, fillWithAI = false, isPlayAgain = false) {
 
   let startOrderToastMsg = '';
 
-  if (canContinueRotation) {
+  if (!isTournament) {
+    // 연습모드: 매 세트마다 무작위로 순서 정하기
+    shuffleArray(room.players);
+    room.rotationState = null;
+    if (!sameParticipants) {
+      room.setScoreHistory = [];
+    }
+    room.lastWinnerSessionId = null;
+    const setNum = (room.setScoreHistory ? room.setScoreHistory.length : 0) + 1;
+    const orderStr = room.players.map((p, i) => `${i + 1}.${p.name}`).join(' → ');
+    startOrderToastMsg = `🎲 [연습모드 ${setNum}세트] 무작위 순서: ${orderStr}`;
+  } else if (canContinueRotation) {
     const nextGameInCycle = room.rotationState.gameInCycle + 1;
     if (nextGameInCycle > 4) {
-      // 5번째 게임(새 회차): 기본 순서를 다시 정해서 반복하되, 전 판 승자가 선(1번)이 되도록 원형 회전
+      // 대회모드 5번째 게임(새 회차): 기본 순서를 다시 정해서 반복하되, 전 판 승자가 선(1번)
       room.rotationState.cycle += 1;
       room.rotationState.gameInCycle = 1;
       shuffleArray(room.players);
@@ -788,9 +810,9 @@ function startGameInRoom(room, fillWithAI = false, isPlayAgain = false) {
       room.players = rotatePlayersToWinner(room.players, room.lastWinnerSessionId);
       room.setScoreHistory = [];
       const orderStr = room.players.map((p, i) => `${i + 1}.${p.name}`).join(' → ');
-      startOrderToastMsg = `🎲 ${room.rotationState.cycle}회차 1세트! 순서를 다시 추첨했습니다 (전판 승자 ${room.players[0].name}님 선): ${orderStr}`;
+      startOrderToastMsg = `🏆 [대회모드 ${room.rotationState.cycle}회차 1세트] 순서 재추첨 (전판 승자 ${room.players[0].name}님 선): ${orderStr}`;
     } else {
-      // 2, 3, 4번째 게임: 1432 -> 1324 -> 1342 순서를 유지하되 전 판 승자가 선(1번)이 되도록 원형 회전
+      // 대회모드 2, 3, 4번째 게임: 1432 -> 1324 -> 1342 원형 로테이션 + 전 판 승자가 선(1번)
       room.rotationState.gameInCycle = nextGameInCycle;
       const pattern = ROTATION_PATTERNS[nextGameInCycle - 1];
       const bySid = new Map(room.players.map((p) => [p.sessionId, p]));
@@ -798,10 +820,10 @@ function startGameInRoom(room, fillWithAI = false, isPlayAgain = false) {
       room.players = rotatePlayersToWinner(ordered, room.lastWinnerSessionId);
       const cyclePrefix = room.rotationState.cycle > 1 ? `${room.rotationState.cycle}회차 ` : '';
       const orderStr = room.players.map((p, i) => `${i + 1}.${p.name}`).join(' → ');
-      startOrderToastMsg = `🔄 ${cyclePrefix}${nextGameInCycle}세트 (${pattern.label} · 승자 ${room.players[0].name}님 선): ${orderStr}`;
+      startOrderToastMsg = `🔄 [대회모드 ${cyclePrefix}${nextGameInCycle}세트] (${pattern.label} · 승자 ${room.players[0].name}님 선): ${orderStr}`;
     }
   } else {
-    // 첫 게임 또는 2~3인 게임/인원 변동
+    // 대회모드 첫 게임 또는 2~3인/인원 변동 시
     shuffleArray(room.players);
     if (sameParticipants) {
       room.players = rotatePlayersToWinner(room.players, room.lastWinnerSessionId);
@@ -820,8 +842,8 @@ function startGameInRoom(room, fillWithAI = false, isPlayAgain = false) {
     }
     const orderStr = room.players.map((p, i) => `${i + 1}.${p.name}`).join(' → ');
     startOrderToastMsg = sameParticipants
-      ? `🏆 전판 승자 [${room.players[0].name}]님이 선으로 시작합니다! (${orderStr})`
-      : `🎲 무작위 추첨 결과 [${room.players[0].name}]님이 1번(선)으로 배정되었습니다! (${orderStr})`;
+      ? `🏆 [대회모드] 전판 승자 [${room.players[0].name}]님이 선으로 시작합니다! (${orderStr})`
+      : `🏆 [대회모드] 무작위 추첨 결과 [${room.players[0].name}]님이 1번(선)으로 배정되었습니다! (${orderStr})`;
   }
 
   room.lastPlayerSessionIds = room.players.map((p) => p.sessionId);
@@ -1252,8 +1274,15 @@ function triggerGameOver(room, winner, subtitle, precomputed = null) {
   });
 
   let nextOrderPreview = null;
+  const gameMode = room.gameMode || 'practice';
   const rotationInfo = getRotationInfo(room);
-  if (rotationInfo && room.players.length === 4 && room.rotationState?.baseOrder?.length === 4) {
+
+  if (gameMode === 'practice') {
+    nextOrderPreview = {
+      isPractice: true,
+      nextSet: setNumber + 1,
+    };
+  } else if (rotationInfo && room.players.length === 4 && room.rotationState?.baseOrder?.length === 4) {
     const bySid = new Map(room.players.map((p) => [p.sessionId, p.name]));
     if (rotationInfo.gameInCycle < 4) {
       const nextPattern = ROTATION_PATTERNS[rotationInfo.gameInCycle];
@@ -1263,6 +1292,7 @@ function triggerGameOver(room, winner, subtitle, precomputed = null) {
         ? [...nextSids.slice(winIdx), ...nextSids.slice(0, winIdx)]
         : nextSids;
       nextOrderPreview = {
+        isPractice: false,
         isReshuffle: false,
         nextSet: rotationInfo.gameInCycle + 1,
         cycle: rotationInfo.cycle,
@@ -1271,6 +1301,7 @@ function triggerGameOver(room, winner, subtitle, precomputed = null) {
       };
     } else {
       nextOrderPreview = {
+        isPractice: false,
         isReshuffle: true,
         nextSet: 1,
         cycle: rotationInfo.cycle + 1,
@@ -1281,6 +1312,7 @@ function triggerGameOver(room, winner, subtitle, precomputed = null) {
   }
 
   room.gameOverData = {
+    gameMode,
     winnerName: result.winner.name,
     winnerSessionId: result.winner.sessionId,
     subtitle,
@@ -1295,12 +1327,13 @@ function triggerGameOver(room, winner, subtitle, precomputed = null) {
 
   // 방 채팅창에 승리 안내 시스템 메시지 추가 및 전송
   const gainText = result.totalLoserPenalty > 0 ? ` (+${result.totalLoserPenalty}점)` : '';
+  const modePrefix = gameMode === 'tournament' ? '[대회]' : '[연습]';
   const winEntry = {
     id: `rmsg-win-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
     type: 'system',
     senderName: '시스템',
     sessionId: null,
-    text: `🏆 [${result.winner.name}]님이 ${setNumber}세트에서 승리했습니다!${gainText}`,
+    text: `🏆 ${modePrefix} [${result.winner.name}]님이 ${setNumber}세트에서 승리했습니다!${gainText}`,
     timestamp: Date.now(),
   };
   if (!Array.isArray(room.messages)) room.messages = [];
@@ -1311,16 +1344,12 @@ function triggerGameOver(room, winner, subtitle, precomputed = null) {
   io.to(room.code).emit('room:chatMessage', winEntry);
 
   // 클럽 채팅창에도 경기 결과 알림
-  pushLobbySystemMessage(`🏆 게임방 [${room.code}] ${setNumber}세트 종료! [${result.winner.name}]님이 승리했습니다!${gainText}`);
+  pushLobbySystemMessage(`🏆 게임방 [${room.code}] ${modePrefix} ${setNumber}세트 종료! [${result.winner.name}]님이 승리했습니다!${gainText}`);
 
   broadcastRoom(room);
 }
 
 // ==================== GRANDMASTER AI ENGINE ====================
-// 1. 조커패 최대한 보존 (즉시 승리/치명적 위기 외 손패 조커 차단, 바닥 조커 스틸 우선)
-// 2. 메이드된 패 최대한 킵 + 90% 킵 / 10% 풀어주며 페이스 유지
-// 3. 장수가 얼마 안 남았을 때(<=7장) 1~2개씩만 풀면서 페이스 유지, 끝낼 수 있으면 완승 투하
-// 4. 게임판이 불필요하게 확장되지 않도록 기존 바운딩 박스 내부 우선 배치
 function isAreaFreeWithGap(board, row, col, len) {
   if (row < 0 || row >= GRID_ROWS || col < 0 || col + len > GRID_COLS) return false;
   if (col > 0 && board[row][col - 1]) return false;
@@ -1438,9 +1467,9 @@ function placeConcreteSetsPreservingBoard(boardGroups, concreteSets) {
     used: false,
   }));
 
-  const tier1Exact = [];    // ID 구성이 완전히 동일한 기존 그룹 (제자리 고정)
-  const tier2Extended = []; // 기존 그룹에 타일이 붙거나 조커가 교체된 그룹 (제자리 확장 시도)
-  const tier3New = [];      // 새로 생성/재조합된 세트 (빈 공간에 배치)
+  const tier1Exact = [];
+  const tier2Extended = [];
+  const tier3New = [];
 
   for (const cs of concreteSets) {
     const csIdSet = new Set(cs.map((t) => t.id));
@@ -2510,7 +2539,6 @@ function buildAnimatedMoveSteps(startBoard, targetBoard, usedRackIds) {
     }
   }
 
-  // 1. 기존 보드 타일 중 위치가 바뀌어야 하는 타일들을 충돌 없이 한 개씩 이동
   const maxSafety = Math.max(10, targetBoardPosById.size * 3);
   for (let iter = 0; iter < maxSafety; iter++) {
     const misplaced = [];
@@ -2550,7 +2578,6 @@ function buildAnimatedMoveSteps(startBoard, targetBoard, usedRackIds) {
     }
   }
 
-  // 2. 손패에서 내는 타일들을 위->아래, 왼쪽->오른쪽 순으로 하나씩 배치
   rackPlacements.sort((a, b) => (a.r !== b.r ? a.r - b.r : a.c - b.c));
   for (const p of rackPlacements) {
     actions.push({ type: 'placeRack', tile: p.tile, toR: p.r, toC: p.c });
@@ -2630,10 +2657,8 @@ function executeAITurn(room) {
   const isCriticalEmergency = threat.minOpponentTiles <= 3 || threat.poolCount <= 6 || threat.isFinalRound;
 
   if (!ai.hasMelded) {
-    // 1. 손패 조커 없이 첫 등록 탐색 우선
     let meld = solveInitialMeldInternal(rackTiles, false, 45);
 
-    // 2. 즉시 승리이거나 치명적 위기(상대 3장 이하 / 파이널 라운드 / 더미 6장 이하)일 때만 손패 조커 허용
     if ((!meld || !meld.isWin) && hasRackJoker) {
       const meldWithJoker = solveInitialMeldInternal(rackTiles, true, 45);
       if (meldWithJoker) {
@@ -2653,7 +2678,6 @@ function executeAITurn(room) {
         threat.poolCount <= 8 ||
         rackTiles.length >= 16 ||
         remainingAfter <= 3;
-      // 킵하는 플레이 90%, 10% 확률로 패를 풀어주면서 진행 (단, 즉시 승리/위기/과적 시 예외)
       const shouldPlayMeld = meld.isWin || isPressured || Math.random() < 0.10;
 
       if (shouldPlayMeld) {
@@ -2697,7 +2721,6 @@ function executeAITurn(room) {
   } else {
     const boardGroups = getBoardGroups(room.board);
 
-    // 1. 즉시 승리 가능 여부 최우선 탐색 (조커 미사용 -> 조커 사용 순)
     let chosenMove = solveRecombinationPro(boardGroups, rackTiles, false);
     if ((!chosenMove || !chosenMove.isWin) && hasRackJoker) {
       const winWithJoker = solveRecombinationPro(boardGroups, rackTiles, true);
@@ -2715,15 +2738,10 @@ function executeAITurn(room) {
     let finalPlay = null;
 
     if (chosenMove && chosenMove.isWin) {
-      // 즉시 승리 가능 시 100% 투하
       finalPlay = chosenMove;
     } else if (isCriticalEmergency) {
-      // 파이널 라운드 / 상대 3장 이하 등 치명적 위기 시 최선 수 투하
       finalPlay = chosenMove;
     } else {
-      // 평상시 고수 전략:
-      // - 조커는 100% 킵
-      // - 메이드된 패(pureSets)는 최대한 킵하고, 풀 때는 1~2개 사석 위주로 소량 방출
       const paceMove = solveRecombinationPro(boardGroups, rackTiles, false, {
         allowPureRackSets: false,
         maxUseCount: 2,
@@ -2734,7 +2752,6 @@ function executeAITurn(room) {
       });
 
       if (rackTiles.length <= 7) {
-        // 장수가 얼마 안 남았을 때: 1장 이하 마무리가 아니면 1~2개씩만 풀면서 페이스 유지
         if (chosenMove && rackTiles.length - chosenMove.usedCount <= 1) {
           finalPlay = chosenMove;
         } else if (smallMove) {
@@ -2746,10 +2763,8 @@ function executeAITurn(room) {
           finalPlay = chosenMove;
         }
       } else if (rackTiles.length >= 15) {
-        // 손패가 과도하게 많을 때만 과부하 방지용 소량 방출
         finalPlay = smallMove || chosenMove;
       } else {
-        // 일반 중반전: 킵하는 플레이 90%, 10%만 패를 살짝 풀어주면서 진행
         if (Math.random() < 0.10) {
           finalPlay = smallMove || (chosenMove && chosenMove.usedCount <= 3 ? chosenMove : null);
         }
@@ -2895,7 +2910,6 @@ function leaveCurrentRoom(socket) {
   const room = rooms.get(code);
   if (!room) return;
 
-  // 1. 관전자가 떠나는 경우
   const specIdx = (room.spectators || []).findIndex((s) => s.sessionId === sid);
   if (specIdx !== -1) {
     const spec = room.spectators[specIdx];
@@ -2906,7 +2920,6 @@ function leaveCurrentRoom(socket) {
     return;
   }
 
-  // 2. 대기실 플레이어가 떠나는 경우
   if (room.phase === 'waiting') {
     room.players = room.players.filter((p) => p.sessionId !== sid);
     if (room.players.length === 0) {
@@ -2924,7 +2937,6 @@ function leaveCurrentRoom(socket) {
     return;
   }
 
-  // 3. 게임 중 / 종료 화면에서 플레이어가 떠나는 경우 -> 컴퓨터가 이어서 플레이하며, 복귀 시 이어하기 가능
   const p = room.players.find((x) => x.sessionId === sid);
   if (p) {
     p.connected = false;
@@ -3040,6 +3052,7 @@ io.on('connection', (socket) => {
       phase: 'waiting',
       maxPlayers: maxP,
       aiDifficulty: 'pro',
+      gameMode: 'practice',
       hostSessionId: sid,
       players: [
         {
@@ -3098,7 +3111,6 @@ io.on('connection', (socket) => {
     const cleanName = String(name || socket.data.playerName || '플레이어').trim().slice(0, 14) || '플레이어';
     const sid = String(sessionId || socket.id);
 
-    // 1. 기존 게임 플레이어가 재접속하는 경우 (세션 ID 또는 퇴장/미접속 상태의 동일 닉네임)
     let existing = room.players.find((p) => p.sessionId === sid);
     if (!existing && room.phase !== 'waiting') {
       const byName = room.players.find(
@@ -3186,7 +3198,6 @@ io.on('connection', (socket) => {
       return;
     }
 
-    // 2. 이미 게임 중인 방에 추가로 들어온 사람들(게임 플레이어 제외) -> 관전자 모드 입장
     if (room.phase !== 'waiting') {
       if (!Array.isArray(room.spectators)) room.spectators = [];
       const existingSpec = room.spectators.find((s) => s.sessionId === sid);
@@ -3217,7 +3228,6 @@ io.on('connection', (socket) => {
       return;
     }
 
-    // 3. 대기실 입장
     room.players.push({
       sessionId: sid,
       socketId: socket.id,
@@ -3243,14 +3253,30 @@ io.on('connection', (socket) => {
     broadcastLobbyUpdate();
   });
 
-  socket.on('room:start', ({ fillWithAI = false } = {}, cb = () => {}) => {
+  socket.on('room:setMode', ({ gameMode } = {}, cb = () => {}) => {
+    const code = socket.data.roomCode;
+    const sid = socket.data.sessionId;
+    const room = rooms.get(code);
+    if (!room) return cb({ error: '방을 찾을 수 없습니다.' });
+    if (room.hostSessionId !== sid) return cb({ error: '방장만 게임 모드를 변경할 수 있습니다.' });
+    if (room.phase !== 'waiting') return cb({ error: '대기실에서만 모드를 변경할 수 있습니다.' });
+
+    room.gameMode = gameMode === 'tournament' ? 'tournament' : 'practice';
+    cb({ ok: true, gameMode: room.gameMode });
+    broadcastRoom(room);
+  });
+
+  socket.on('room:start', ({ fillWithAI = false, gameMode } = {}, cb = () => {}) => {
     const code = socket.data.roomCode;
     const sid = socket.data.sessionId;
     const room = rooms.get(code);
     if (!room) return cb({ error: '방을 찾을 수 없습니다.' });
     if (room.hostSessionId !== sid) return cb({ error: '방장만 게임을 시작할 수 있습니다.' });
 
-    const res = startGameInRoom(room, Boolean(fillWithAI), false);
+    const mode = gameMode === 'tournament'
+      ? 'tournament'
+      : (gameMode === 'practice' ? 'practice' : (room.gameMode || 'practice'));
+    const res = startGameInRoom(room, Boolean(fillWithAI), false, mode);
     if (res.error) return cb(res);
     cb({ ok: true });
     broadcastLobbyUpdate();
@@ -3447,7 +3473,7 @@ io.on('connection', (socket) => {
     if (room.phase !== 'gameover') return cb({ error: '게임 종료 후에만 다시 시작할 수 있습니다.' });
 
     const hadAI = room.players.some((p) => p.isAI);
-    const res = startGameInRoom(room, hadAI, true);
+    const res = startGameInRoom(room, hadAI, true, room.gameMode || 'practice');
     if (res.error) return cb(res);
     cb({ ok: true });
     broadcastLobbyUpdate();
@@ -3531,3 +3557,110 @@ io.on('connection', (socket) => {
 server.listen(PORT, () => {
   console.log(`The Original Rummikub Multiplayer Server listening on port ${PORT}`);
 });
+
+2. public/index.html 수정 부분 (5곳)
+
+① #waitingModal 안의 #hostStartControls 내부에 모드 선택 UI 추가
+
+<div id="hostStartControls" class="hidden space-y-2"> 바로 아래에 아래 블록을 넣으세요.
+
+        <div id="hostStartControls" class="hidden space-y-2">
+          <div class="p-2.5 rounded-xl bg-blue-950/75 border border-blue-700/60 space-y-1.5">
+            <div class="text-[11px] font-extrabold text-blue-200 flex items-center justify-between">
+              <span>게임 진행 방식</span>
+              <span id="gameModeDesc" class="text-[10px] text-amber-300 font-bold">매 세트 무작위 순서</span>
+            </div>
+            <div class="grid grid-cols-2 gap-2" id="gameModeSelector">
+              <button type="button" data-mode="practice" class="mode-opt py-2 rounded-lg font-extrabold text-xs border transition bg-amber-400 border-amber-200 text-slate-950 shadow-lg">연습모드</button>
+              <button type="button" data-mode="tournament" class="mode-opt py-2 rounded-lg font-extrabold text-xs border transition bg-blue-950/80 border-blue-700 text-blue-200 hover:bg-blue-900">대회모드 (4세트)</button>
+            </div>
+          </div>
+          <button id="btnStartRoom" ...>현재 인원으로 시작하기</button>
+
+② state 객체에 gameMode 및 currentSetNumber 추가
+
+    const state = {
+      code: null, phase: 'lobby', maxPlayers: 4, gameMode: 'practice', currentSetNumber: 1, rotationInfo: null, hostSessionId: null, players: [], myPlayerIndex: -1,
+
+③ renderPoolAndStatus() 안의 rotationBadge 처리 교체
+
+      if (state.phase === 'playing' || state.phase === 'gameover') {
+        if (state.gameMode === 'tournament') {
+          if (state.rotationInfo) {
+            rotationBadge.textContent = state.rotationInfo.cycle > 1
+              ? `🏆 대회 ${state.rotationInfo.cycle}회차 ${state.rotationInfo.gameInCycle}/4세트`
+              : `🏆 대회 ${state.rotationInfo.gameInCycle}/4세트`;
+          } else {
+            rotationBadge.textContent = `🏆 대회 ${state.currentSetNumber || 1}세트`;
+          }
+        } else {
+          rotationBadge.textContent = `🎲 연습 ${state.currentSetNumber || 1}세트`;
+        }
+        rotationBadge.classList.remove('hidden');
+      } else {
+        rotationBadge.classList.add('hidden');
+      }
+
+④ renderWaitingRoom() 및 applyServerRoomState() 수정
+
+renderWaitingRoom() 맨 아래에 아래 코드를 추가합니다.
+
+      const isTournament = state.gameMode === 'tournament';
+      document.querySelectorAll('.mode-opt').forEach((b) => {
+        const active = b.dataset.mode === state.gameMode;
+        b.className = active
+          ? 'mode-opt py-2 rounded-lg font-extrabold text-xs border transition bg-amber-400 border-amber-200 text-slate-950 shadow-lg'
+          : 'mode-opt py-2 rounded-lg font-extrabold text-xs border transition bg-blue-950/80 border-blue-700 text-blue-200 hover:bg-blue-900';
+      });
+      const modeDesc = document.getElementById('gameModeDesc');
+      if (modeDesc) modeDesc.textContent = isTournament ? '4세트 로테이션 · 승자 선' : '매 세트 무작위 순서';
+      guestWaitMsg.textContent = `방장이 게임을 시작할 때까지 기다려 주세요... (진행 방식: ${isTournament ? '대회모드 · 4세트' : '연습모드'})`;
+
+applyServerRoomState(payload) 안에 아래 두 줄을 추가합니다.
+
+      state.gameMode = payload.gameMode || 'practice';
+      state.currentSetNumber = payload.currentSetNumber || 1;
+
+그리고 renderGameOver(data)의 nextOrderPreview 렌더링 부분을 아래처럼 수정합니다.
+
+      if (data.nextOrderPreview) {
+        const nextBox = document.createElement('div');
+        nextBox.className = 'rounded-xl bg-sky-950/65 border border-sky-400/45 px-3 py-2 text-[11px] font-bold text-sky-100 text-center';
+        if (data.nextOrderPreview.isPractice) {
+          nextBox.textContent = `🎲 [연습모드] 다음 ${data.nextOrderPreview.nextSet}세트도 매 판 무작위로 순서를 정합니다.`;
+        } else if (data.nextOrderPreview.isReshuffle) {
+          nextBox.textContent = `🎲 [대회모드] 4세트 완료! 다음 ${data.nextOrderPreview.cycle}회차 1세트는 기본 순서를 다시 추첨해 새로 집계합니다.`;
+        } else {
+          const orderText = data.nextOrderPreview.names.map((n, idx) => `${idx + 1}.${n}`).join(' → ');
+          nextBox.textContent = `🔄 [대회모드] 다음 ${data.nextOrderPreview.nextSet}세트 순서 (${data.nextOrderPreview.patternLabel}): ${orderText}`;
+        }
+        scoreTable.appendChild(nextBox);
+      }
+
+⑤ 모드 버튼 클릭 & 게임 시작 이벤트 연결
+
+btnStartRoom, btnStartWithAI 클릭 이벤트 부분을 아래로 교체합니다.
+
+    document.querySelectorAll('.mode-opt').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        if (!socket) return;
+        const nextMode = btn.dataset.mode === 'tournament' ? 'tournament' : 'practice';
+        state.gameMode = nextMode;
+        renderWaitingRoom();
+        socket.emit('room:setMode', { gameMode: nextMode }, (res) => {
+          if (res && res.error) showToast(res.error, 'error');
+        });
+      });
+    });
+
+    document.getElementById('btnStartRoom').addEventListener('click', () => {
+      if (!socket) return; ensureAudio();
+      socket.emit('room:start', { fillWithAI: false, gameMode: state.gameMode }, (res) => { if (res && res.error) showToast(res.error, 'error'); });
+    });
+    document.getElementById('btnStartWithAI').addEventListener('click', () => {
+      if (!socket) return; ensureAudio();
+      socket.emit('room:start', { fillWithAI: true, gameMode: state.gameMode }, (res) => { if (res && res.error) showToast(res.error, 'error'); });
+    });
+
+(leaveToLobby 안에도 state.gameMode = 'practice'; state.currentSetNumber = 1; 초기화를
+같이 넣어두면 깔끔합니다.)
