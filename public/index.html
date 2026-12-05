@@ -256,6 +256,7 @@
       <div id="roomCodeBadgeWrap" class="hidden items-center gap-1 px-2 py-0.5 sm:px-2.5 sm:py-1 rounded-full bg-slate-950/65 border border-amber-400/60 text-amber-300 text-[10px] sm:text-[11px] font-black backdrop-blur-sm">
         <span class="opacity-75">방</span><span id="hudRoomCode" class="tracking-widest">----</span>
       </div>
+      <div id="rotationBadge" class="hidden px-2 py-0.5 sm:px-2.5 sm:py-1 rounded-full bg-slate-950/65 border border-sky-400/50 text-sky-200 text-[10px] sm:text-[11px] font-black backdrop-blur-sm"></div>
       <div id="meldStatusBadge" class="px-2 py-0.5 sm:px-2.5 sm:py-1 rounded-full bg-slate-950/55 border border-amber-400/50 text-amber-200 text-[10px] sm:text-[11px] font-bold backdrop-blur-sm">첫 등록: 0 / 30점</div>
       <div id="spectatorModeBadge" class="hidden px-2 py-0.5 sm:px-2.5 sm:py-1 rounded-full bg-sky-950/85 border border-sky-400/75 text-sky-200 text-[10px] sm:text-[11px] font-black backdrop-blur-sm">👀 관전 모드</div>
       <div id="spectatorCountBadge" class="hidden px-2 py-0.5 rounded-full bg-slate-950/65 border border-sky-400/50 text-sky-200 text-[10px] sm:text-[11px] font-bold backdrop-blur-sm">👀 0</div>
@@ -506,7 +507,7 @@
 
   <div id="gameOverModal" class="hidden fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-4">
     <canvas id="victoryFxCanvas" class="pointer-events-none fixed inset-0 w-full h-full z-0"></canvas>
-    <div class="relative z-10 w-full max-w-md max-h-[90dvh] flex flex-col rounded-2xl bg-[#0b2759] border border-amber-400/60 shadow-2xl overflow-hidden text-center">
+    <div class="relative z-10 w-full max-w-xl max-h-[90dvh] flex flex-col rounded-2xl bg-[#0b2759] border border-amber-400/60 shadow-2xl overflow-hidden text-center">
       <div class="px-6 py-4 sm:py-5 bg-gradient-to-b from-amber-500/25 to-transparent shrink-0">
         <div id="victoryBannerWrap" class="hidden mb-2">
           <div class="victory-badge-anim inline-block px-4 py-1.5 rounded-full bg-amber-500/20 border border-amber-300/80 shadow-[0_0_24px_rgba(251,191,36,0.55)]">
@@ -517,7 +518,7 @@
         <h2 id="winnerTitle" class="text-xl sm:text-2xl font-black text-amber-300">루미큐브! 승리!</h2>
         <p id="winnerSubtitle" class="text-xs text-blue-100/80 mt-1">모든 타일을 가장 먼저 내려놓았습니다.</p>
       </div>
-      <div id="scoreTable" class="px-5 sm:px-6 py-3 space-y-2 text-left overflow-y-auto custom-scroll"></div>
+      <div id="scoreTable" class="px-4 sm:px-6 py-3 space-y-2.5 text-left overflow-y-auto custom-scroll"></div>
       <div class="p-4 sm:p-5 border-t border-blue-800/70 flex gap-2 shrink-0">
         <button id="btnPlayAgain" type="button" class="flex-1 py-3 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-black text-sm shadow-lg transition">다시 하기</button>
         <button id="btnCloseRoomGameOver" type="button" class="hidden px-3.5 py-3 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-black text-sm shadow-lg transition">방 종료</button>
@@ -700,7 +701,7 @@
     let roomUnreadCount = 0, globalUnreadCount = 0, inGameChatLoadedCode = null, inGamePeekTimer = null, pendingConfirmHandler = null;
 
     const state = {
-      code: null, phase: 'lobby', maxPlayers: 4, hostSessionId: null, players: [], myPlayerIndex: -1,
+      code: null, phase: 'lobby', maxPlayers: 4, rotationInfo: null, hostSessionId: null, players: [], myPlayerIndex: -1,
       isSpectator: false, spectatorViewingIdx: 0, spectatorCount: 0, spectators: [],
       currentPlayerIndex: 0, poolCount: 106, timeLeft: TURN_SECONDS, finalRoundTurnsLeft: null, finalRoundTriggerName: null,
       board: Array.from({ length: GRID_ROWS }, () => Array(GRID_COLS).fill(null)),
@@ -736,6 +737,7 @@
     const playersBar = document.getElementById('playersBar');
     const roomCodeBadgeWrap = document.getElementById('roomCodeBadgeWrap');
     const hudRoomCode = document.getElementById('hudRoomCode');
+    const rotationBadge = document.getElementById('rotationBadge');
     const poolCountBadge = document.getElementById('poolCountBadge');
     const turnStatusText = document.getElementById('turnStatusText');
     const meldStatusBadge = document.getElementById('meldStatusBadge');
@@ -952,7 +954,9 @@
       spectatorModeBadge.classList.add('hidden'); spectatorCountBadge.classList.add('hidden'); meldStatusBadge.classList.remove('hidden');
       woodRack.classList.remove('hidden'); spectatorBottomBar.classList.add('hidden'); spectatorBottomBar.classList.remove('flex');
       rightControlsAside.classList.remove('hidden'); tableRoot.classList.remove('spectator-active');
-      roomCodeBadgeWrap.classList.add('hidden'); roomCodeBadgeWrap.classList.remove('flex'); finalRoundBadge.classList.add('hidden');
+      roomCodeBadgeWrap.classList.add('hidden'); roomCodeBadgeWrap.classList.remove('flex');
+      rotationBadge.classList.add('hidden');
+      finalRoundBadge.classList.add('hidden');
       hideInGameChatPeek(); waitingModal.classList.add('hidden'); gameOverModal.classList.add('hidden'); gameMenuModal.classList.add('hidden');
       if (hasEnteredLobby) {
         nicknameModal.classList.add('hidden'); chatLobbyModal.classList.remove('hidden');
@@ -1902,6 +1906,16 @@
       poolCountBadge.textContent = String(state.poolCount); spectatorPoolCount.textContent = String(state.poolCount);
       if (state.code) { roomCodeBadgeWrap.classList.remove('hidden'); roomCodeBadgeWrap.classList.add('flex'); hudRoomCode.textContent = state.code; }
       else { roomCodeBadgeWrap.classList.add('hidden'); roomCodeBadgeWrap.classList.remove('flex'); }
+
+      if (state.rotationInfo && (state.phase === 'playing' || state.phase === 'gameover')) {
+        rotationBadge.textContent = state.rotationInfo.cycle > 1
+          ? `${state.rotationInfo.cycle}회차 ${state.rotationInfo.gameInCycle}/4세트`
+          : `${state.rotationInfo.gameInCycle}/4세트`;
+        rotationBadge.classList.remove('hidden');
+      } else {
+        rotationBadge.classList.add('hidden');
+      }
+
       if (state.spectatorCount > 0 && (state.phase === 'playing' || state.phase === 'gameover')) { spectatorCountBadge.textContent = `👀 ${state.spectatorCount}`; spectatorCountBadge.classList.remove('hidden'); }
       else spectatorCountBadge.classList.add('hidden');
 
@@ -2466,41 +2480,164 @@
       if (!data) return;
       const isMyWin = Boolean(data.winnerSessionId && data.winnerSessionId === sessionId);
       const trophyEl = document.getElementById('winnerTrophyIcon');
+      const setLabel = data.rotationInfo
+        ? `${data.rotationInfo.cycle > 1 ? `${data.rotationInfo.cycle}회차 ` : ''}${data.rotationInfo.gameInCycle}세트 `
+        : (data.setCount > 1 ? `${data.setCount}세트 ` : '');
+
       if (isMyWin) {
-        victoryBannerWrap.classList.remove('hidden'); if (trophyEl) trophyEl.textContent = '👑';
-        document.getElementById('winnerTitle').textContent = `🏆 ${data.winnerName}님 우승!`;
+        victoryBannerWrap.classList.remove('hidden');
+        if (trophyEl) trophyEl.textContent = '👑';
+        document.getElementById('winnerTitle').textContent = `🏆 ${setLabel}${data.winnerName}님 우승!`;
       } else {
-        victoryBannerWrap.classList.add('hidden'); if (trophyEl) trophyEl.textContent = '🏆';
-        document.getElementById('winnerTitle').textContent = `🏆 ${data.winnerName} 승리!`;
+        victoryBannerWrap.classList.add('hidden');
+        if (trophyEl) trophyEl.textContent = '🏆';
+        document.getElementById('winnerTitle').textContent = `🏆 ${setLabel}${data.winnerName} 승리!`;
       }
+
       const baseSubtitle = data.subtitle || '게임이 종료되었습니다.';
       document.getElementById('winnerSubtitle').textContent = state.isSpectator
-        ? `${baseSubtitle} (관전자는 재시작 시 들어온 순서대로 플레이어로 참가합니다)` : baseSubtitle;
+        ? `${baseSubtitle} (관전자는 재시작 시 들어온 순서대로 플레이어로 참가합니다)`
+        : baseSubtitle;
+
       const scoreTable = document.getElementById('scoreTable');
       scoreTable.innerHTML = '';
 
-      (data.rows || []).forEach((r, idx) => {
-        const rankNum = typeof r.rank === 'number' ? r.rank : (idx + 1);
-        const adjScore = typeof r.adjustedScore === 'number' ? r.adjustedScore : (r.isWinner ? data.totalLoserPenalty : -r.penalty);
-        const rawSumText = typeof r.rawSum === 'number' ? ` · 패 합계 ${r.rawSum}점` : '';
-        const adjustNote = !r.isWinner && data.minSum > 0 ? ` (-${r.rawSum}+${data.minSum})` : '';
-        const scoreLabel = r.isWinner ? `+${adjScore}점` : (adjScore === 0 ? '0점' : `${adjScore}점`);
-        const scoreColor = r.isWinner ? 'text-emerald-300' : (adjScore === 0 ? 'text-slate-300' : 'text-rose-300');
-        const row = document.createElement('div');
-        row.className = `flex items-center justify-between px-3.5 py-2.5 rounded-xl border ${r.isWinner ? 'bg-amber-400/20 border-amber-300' : 'bg-blue-950/80 border-blue-800'}`;
-        row.innerHTML = `
-          <div class="flex items-center gap-2.5">
-            <span class="px-1.5 py-0.5 rounded-md text-[11px] font-black ${r.isWinner ? 'bg-amber-400 text-slate-950' : 'bg-blue-900 text-blue-200'}">${rankNum}등</span>
-            <span>${r.isAI ? '🤖' : '👤'}</span>
-            <div>
-              <div class="font-extrabold text-sm text-white">${escapeHtml(r.name)} ${r.isWinner ? '👑' : ''}</div>
-              <div class="text-[11px] text-blue-200/75">남은 패 ${r.leftCount}장${rawSumText}${adjustNote}</div>
-            </div>
-          </div>
-          <div class="font-black text-base ${scoreColor}">${scoreLabel}</div>
+      const standings = Array.isArray(data.standings) && data.standings.length > 0
+        ? data.standings
+        : (data.rows || []).map((r, i) => ({
+            sessionId: r.sessionId,
+            name: r.name,
+            isAI: r.isAI,
+            rank: typeof r.rank === 'number' ? r.rank : (i + 1),
+            setScores: [typeof r.adjustedScore === 'number' ? r.adjustedScore : (r.isWinner ? data.totalLoserPenalty : -r.penalty)],
+            totalScore: typeof r.adjustedScore === 'number' ? r.adjustedScore : (r.isWinner ? data.totalLoserPenalty : -r.penalty),
+            currentSetScore: typeof r.adjustedScore === 'number' ? r.adjustedScore : 0,
+            currentRawSum: r.rawSum,
+            currentLeftCount: r.leftCount,
+            isCurrentWinner: r.isWinner,
+          }));
+
+      const totalSetCols = data.rotationInfo ? Math.max(4, data.setCount || 1) : Math.max(1, data.setCount || 1);
+      const curSetIdx = Math.max(0, (data.setCount || 1) - 1);
+
+      const fmtScore = (val) => {
+        if (typeof val !== 'number') return '-';
+        if (val > 0) return `+${val}`;
+        return String(val);
+      };
+      const scoreColorCls = (val) => {
+        if (typeof val !== 'number') return 'text-slate-500';
+        if (val > 0) return 'text-emerald-300';
+        if (val < 0) return 'text-rose-300';
+        return 'text-slate-300';
+      };
+
+      // 1. 각 세트 점수 및 총합 1~4등 표
+      const tableWrap = document.createElement('div');
+      tableWrap.className = 'overflow-x-auto rounded-xl border border-blue-400/45 bg-slate-950/60 shadow-inner';
+
+      let thSets = '';
+      for (let i = 0; i < totalSetCols; i++) {
+        const isCur = i === curSetIdx;
+        thSets += `<th class="px-2 py-2 text-center font-extrabold whitespace-nowrap border-b border-blue-400/30 ${
+          isCur ? 'bg-amber-400/20 text-amber-200' : 'text-blue-200/85'
+        }">${i + 1}세트</th>`;
+      }
+
+      let tbodyRows = '';
+      standings.forEach((s) => {
+        const isTop1 = s.rank === 1;
+        const isMe = s.sessionId && s.sessionId === sessionId;
+        const rankBadgeCls = s.rank === 1
+          ? 'bg-amber-400 text-slate-950'
+          : s.rank === 2
+            ? 'bg-sky-300 text-slate-950'
+            : s.rank === 3
+              ? 'bg-amber-700/90 text-amber-100'
+              : 'bg-slate-700 text-slate-200';
+
+        let tdSets = '';
+        for (let i = 0; i < totalSetCols; i++) {
+          const val = Array.isArray(s.setScores) ? s.setScores[i] : null;
+          const isCur = i === curSetIdx;
+          const winMark = isCur && s.isCurrentWinner
+            ? '<span class="ml-0.5 text-[9px] px-1 rounded bg-amber-400/25 text-amber-300 font-black">승</span>'
+            : '';
+          tdSets += `<td class="px-2 py-2.5 text-center font-bold tabular-nums whitespace-nowrap border-b border-blue-900/60 ${
+            isCur ? 'bg-amber-400/10 ' : ''
+          }${scoreColorCls(val)}">${fmtScore(val)}${winMark}</td>`;
+        }
+
+        tbodyRows += `
+          <tr class="${isTop1 ? 'bg-amber-400/10' : 'hover:bg-blue-900/25'}">
+            <td class="px-2 py-2.5 text-center border-b border-blue-900/60 whitespace-nowrap">
+              <span class="inline-block px-1.5 py-0.5 rounded-md text-[11px] font-black ${rankBadgeCls}">${s.rank}등</span>
+            </td>
+            <td class="px-2.5 py-2.5 border-b border-blue-900/60 whitespace-nowrap">
+              <div class="flex items-center gap-1 font-extrabold text-xs sm:text-sm text-white">
+                <span>${s.isAI ? '🤖' : '👤'}</span>
+                <span class="truncate max-w-[82px] sm:max-w-[110px]">${escapeHtml(s.name)}</span>
+                ${isMe ? '<span class="text-[10px] text-amber-300">(나)</span>' : ''}
+                ${isTop1 ? '<span>👑</span>' : ''}
+              </div>
+            </td>
+            ${tdSets}
+            <td class="px-2.5 py-2.5 text-center font-black text-sm tabular-nums whitespace-nowrap border-b border-blue-900/60 bg-blue-950/60 ${scoreColorCls(s.totalScore)}">
+              ${fmtScore(s.totalScore)}
+            </td>
+          </tr>
         `;
-        scoreTable.appendChild(row);
       });
+
+      tableWrap.innerHTML = `
+        <table class="w-full text-xs border-collapse">
+          <thead>
+            <tr class="bg-blue-950/90 text-[11px]">
+              <th class="px-2 py-2 text-center font-black text-blue-100 border-b border-blue-400/30 whitespace-nowrap">순위</th>
+              <th class="px-2.5 py-2 text-left font-black text-blue-100 border-b border-blue-400/30 whitespace-nowrap">플레이어</th>
+              ${thSets}
+              <th class="px-2.5 py-2 text-center font-black text-amber-300 border-b border-blue-400/30 bg-blue-900/60 whitespace-nowrap">총합</th>
+            </tr>
+          </thead>
+          <tbody>${tbodyRows}</tbody>
+        </table>
+      `;
+      scoreTable.appendChild(tableWrap);
+
+      // 2. 이번 세트 남은 패 상세 요약
+      const detailBox = document.createElement('div');
+      detailBox.className = 'rounded-xl bg-blue-950/65 border border-blue-700/50 px-3 py-2 space-y-1 text-[11px]';
+      const detailTitle = document.createElement('div');
+      detailTitle.className = 'font-extrabold text-blue-200/90 flex items-center justify-between';
+      detailTitle.innerHTML = `<span>📋 이번 ${data.setCount || 1}세트 상세</span>${
+        data.rotationInfo ? `<span class="text-sky-300 font-bold">진행 순서: ${escapeHtml(data.rotationInfo.patternLabel)}</span>` : ''
+      }`;
+      detailBox.appendChild(detailTitle);
+
+      (data.rows || []).forEach((r) => {
+        const adjustNote = !r.isWinner && data.minSum > 0 ? ` (-${r.rawSum}+${data.minSum})` : '';
+        const line = document.createElement('div');
+        line.className = 'flex items-center justify-between text-blue-100/85';
+        line.innerHTML = `
+          <span>${r.isAI ? '🤖' : '👤'} <b>${escapeHtml(r.name)}</b>${r.isWinner ? ' 👑' : ''} · 남은 패 ${r.leftCount}장 (합계 ${r.rawSum}점${adjustNote})</span>
+          <span class="font-black ${scoreColorCls(r.adjustedScore)}">${fmtScore(r.adjustedScore)}점</span>
+        `;
+        detailBox.appendChild(line);
+      });
+      scoreTable.appendChild(detailBox);
+
+      // 3. 다음 세트 로테이션 순서 안내
+      if (data.nextOrderPreview) {
+        const nextBox = document.createElement('div');
+        nextBox.className = 'rounded-xl bg-sky-950/65 border border-sky-400/45 px-3 py-2 text-[11px] font-bold text-sky-100 text-center';
+        if (data.nextOrderPreview.isReshuffle) {
+          nextBox.textContent = `🎲 4세트 완료! 다음 ${data.nextOrderPreview.cycle}회차 1세트는 순서를 다시 추첨해 새로 집계합니다.`;
+        } else {
+          const orderText = data.nextOrderPreview.names.map((n, idx) => `${idx + 1}.${n}`).join(' → ');
+          nextBox.textContent = `🔄 다음 ${data.nextOrderPreview.nextSet}세트 순서 (${data.nextOrderPreview.patternLabel}): ${orderText}`;
+        }
+        scoreTable.appendChild(nextBox);
+      }
 
       const isHost = state.hostSessionId === sessionId && !state.isSpectator;
       document.getElementById('btnPlayAgain').classList.toggle('hidden', !isHost);
@@ -2551,6 +2688,7 @@
       }
 
       state.code = payload.code; state.phase = payload.phase; state.maxPlayers = payload.maxPlayers;
+      state.rotationInfo = payload.rotationInfo || null;
       state.hostSessionId = payload.hostSessionId; state.players = payload.players || [];
       state.myPlayerIndex = payload.myPlayerIndex; state.isSpectator = Boolean(payload.isSpectator);
       state.spectatorCount = payload.spectatorCount || 0; state.spectators = payload.spectators || [];
@@ -2743,7 +2881,7 @@
       stopVictoryEffects(); pendingServerState = null; resyncInFlight = false; endTurnInFlight = false;
       forceResetInteraction(); clearLifted();
       inGameChatLoadedCode = null; inGameChatUserMinimized = false; roomChatHistory = []; roomUnreadCount = 0; globalUnreadCount = 0;
-      state.code = null; state.phase = 'lobby';
+      state.code = null; state.phase = 'lobby'; state.rotationInfo = null;
       state.isSpectator = false; state.spectatorViewingIdx = 0; state.spectatorCount = 0; state.spectators = [];
       state.prevRecentAITileIds = new Set(); state.newlyHighlightedAIIds = new Set();
       state.peakViewCols = 0; state.peakViewRows = 0; state.lockedMaxCellW = Infinity; state.lastLayoutAvailW = 0;
