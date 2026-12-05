@@ -390,7 +390,6 @@ function canMakeInitialMeld30(rackTiles) {
     if (!candMap.has(key)) candMap.set(key, setObj);
   }
 
-  // 1. 그룹 후보 (크기 3~4, 비조커 >= 1, 조커 포함 가능)
   for (let num = 1; num <= 13; num++) {
     const colorTypes = [0, 1, 2, 3].map((c) => c * 13 + (num - 1));
     const present = colorTypes.filter((tp) => opt[tp] > 0);
@@ -424,7 +423,6 @@ function canMakeInitialMeld30(rackTiles) {
     }
   }
 
-  // 2. 런 후보 (같은 색, 길이 3~6, 비조커 >= 1, 조커 대체 포함)
   for (let colorIdx = 0; colorIdx < 4; colorIdx++) {
     for (let len = 3; len <= 6; len++) {
       for (let start = 1; start <= 13 - len + 1; start++) {
@@ -694,10 +692,8 @@ function startGameInRoom(room, fillWithAI = false, isPlayAgain = false, requeste
   const prevExistingAIs = room.players.filter((p) => p.isAI);
   const prevSessionIds = Array.isArray(room.lastPlayerSessionIds) ? room.lastPlayerSessionIds : [];
 
-  // 연결이 유지된 기존 인간 플레이어만 유지
   room.players = room.players.filter((p) => !p.isAI && !p.hasLeft && p.connected);
 
-  // 관전 중인 사람을 들어온 순서대로 플레이어로 참가시킴
   const promotedNames = [];
   if (Array.isArray(room.spectators) && room.spectators.length > 0) {
     const remainingSpectators = [];
@@ -725,7 +721,6 @@ function startGameInRoom(room, fillWithAI = false, isPlayAgain = false, requeste
   }
 
   if (fillWithAI) {
-    // 다시 하기 시 기존 AI의 sessionId와 이름을 유지해 세트 점수 누적 및 로테이션을 보존
     const reusedAIs = isPlayAgain ? [...prevExistingAIs] : [];
     const usedNames = new Set(room.players.map((p) => p.name));
     let aiIdx = 0;
@@ -802,7 +797,6 @@ function startGameInRoom(room, fillWithAI = false, isPlayAgain = false, requeste
   } else if (canContinueRotation) {
     const nextGameInCycle = room.rotationState.gameInCycle + 1;
     if (nextGameInCycle > 4) {
-      // 대회모드 5번째 게임(새 회차): 기본 순서를 다시 정해서 반복하되, 전 판 승자가 선(1번)
       room.rotationState.cycle += 1;
       room.rotationState.gameInCycle = 1;
       shuffleArray(room.players);
@@ -812,7 +806,6 @@ function startGameInRoom(room, fillWithAI = false, isPlayAgain = false, requeste
       const orderStr = room.players.map((p, i) => `${i + 1}.${p.name}`).join(' → ');
       startOrderToastMsg = `🏆 [대회모드 ${room.rotationState.cycle}회차 1세트] 순서 재추첨 (전판 승자 ${room.players[0].name}님 선): ${orderStr}`;
     } else {
-      // 대회모드 2, 3, 4번째 게임: 1432 -> 1324 -> 1342 원형 로테이션 + 전 판 승자가 선(1번)
       room.rotationState.gameInCycle = nextGameInCycle;
       const pattern = ROTATION_PATTERNS[nextGameInCycle - 1];
       const bySid = new Map(room.players.map((p) => [p.sessionId, p]));
@@ -823,7 +816,6 @@ function startGameInRoom(room, fillWithAI = false, isPlayAgain = false, requeste
       startOrderToastMsg = `🔄 [대회모드 ${cyclePrefix}${nextGameInCycle}세트] (${pattern.label} · 승자 ${room.players[0].name}님 선): ${orderStr}`;
     }
   } else {
-    // 대회모드 첫 게임 또는 2~3인/인원 변동 시
     shuffleArray(room.players);
     if (sameParticipants) {
       room.players = rotatePlayersToWinner(room.players, room.lastWinnerSessionId);
@@ -945,7 +937,6 @@ function startTurn(room) {
       }
     }, 950);
   } else if (!player.connected) {
-    // 일시적 새로고침(F5) 유예 3초 후에도 미접속이면 컴퓨터가 이어서 플레이
     room.aiTimeout = setTimeout(() => {
       try {
         if (room.phase === 'playing' && room.players[room.currentPlayerIndex] === player && !player.connected) {
@@ -1125,7 +1116,6 @@ function advanceToNextPlayer(room, toast = null) {
     }
   }
 
-  // 더미가 비어 있고 파이널 라운드가 아닌 상태에서 모든 플레이어가 연속 패스한 경우만 즉시 정산
   if (room.pool.length === 0 && room.finalRoundTurnsLeft === null && room.consecutivePasses >= room.players.length) {
     finishGameByScore(room);
     return;
@@ -1325,7 +1315,6 @@ function triggerGameOver(room, winner, subtitle, precomputed = null) {
     nextOrderPreview,
   };
 
-  // 방 채팅창에 승리 안내 시스템 메시지 추가 및 전송
   const gainText = result.totalLoserPenalty > 0 ? ` (+${result.totalLoserPenalty}점)` : '';
   const modePrefix = gameMode === 'tournament' ? '[대회]' : '[연습]';
   const winEntry = {
@@ -1343,13 +1332,16 @@ function triggerGameOver(room, winner, subtitle, precomputed = null) {
   }
   io.to(room.code).emit('room:chatMessage', winEntry);
 
-  // 클럽 채팅창에도 경기 결과 알림
   pushLobbySystemMessage(`🏆 게임방 [${room.code}] ${modePrefix} ${setNumber}세트 종료! [${result.winner.name}]님이 승리했습니다!${gainText}`);
 
   broadcastRoom(room);
 }
 
-// ==================== GRANDMASTER AI ENGINE ====================
+// ==================== GRANDMASTER "KEEP & ONE-SHOT SWEEP" AI ENGINE ====================
+// 1. 다른 사람의 실제 손패를 스캔해 '다음 턴에 끝낼 수 있는지 / 1~2장 남는지' 정확히 파악
+// 2. 평소에는 절대 패를 흘리지 않고 100% 킵(Keep)하면서 한방에 전부 내려놓을 수 있을 때까지 모음
+// 3. 한방 승리(isWin) 가능 시 즉시 모든 타일을 내려놓고 승리
+// 4. 상대가 다음 턴에 끝내려 하거나 파이널 라운드/더미 소진 위기 시에만 실점 최소화 방어 투하
 function isAreaFreeWithGap(board, row, col, len) {
   if (row < 0 || row >= GRID_ROWS || col < 0 || col + len > GRID_COLS) return false;
   if (col > 0 && board[row][col - 1]) return false;
@@ -1720,7 +1712,7 @@ function generateSetsContainingType(t, avail, allowJokerSub = false) {
   return results;
 }
 
-function solveInitialMeldInternal(rackTiles, allowRackJoker, timeBudgetMs = 45) {
+function solveInitialMeldInternal(rackTiles, allowRackJoker, timeBudgetMs = 75) {
   const opt = new Int8Array(53);
   for (const t of rackTiles) {
     if (!allowRackJoker && t.isJoker) continue;
@@ -1769,7 +1761,7 @@ function solveInitialMeldInternal(rackTiles, allowRackJoker, timeBudgetMs = 45) 
     if (curPoints >= 30) {
       const isWin = curTiles === totalRack;
       const keepSynergy = calcRackKeepSynergy(opt);
-      const score = (isWin ? 1000000 : 0) + curTiles * 180 + curPoints * 3 + keepSynergy - curJokers * 450;
+      const score = (isWin ? 1000000 : 0) + curTiles * 180 + curPoints * 5 + keepSynergy - curJokers * 450;
       if (score > bestScore) {
         bestScore = score;
         best = {
@@ -1824,9 +1816,9 @@ function solveInitialMeldInternal(rackTiles, allowRackJoker, timeBudgetMs = 45) 
   };
 }
 
-function solvePureSetsOnOpt(remOpt, allowRackJoker, timeBudgetMs = 20) {
+function solvePureSetsOnOpt(remOpt, allowJoker, timeBudgetMs = 24) {
   const opt = new Int8Array(remOpt);
-  if (!allowRackJoker) opt[JOKER_TYPE] = 0;
+  if (!allowJoker) opt[JOKER_TYPE] = 0;
 
   const candMap = new Map();
   for (let tp = 0; tp < 52; tp++) {
@@ -1867,7 +1859,7 @@ function solvePureSetsOnOpt(remOpt, allowRackJoker, timeBudgetMs = 20) {
   }
 
   function dfs(idx, cnt, pts, jokers) {
-    const score = cnt * 200 + pts * 3 + calcRackKeepSynergy(opt) - jokers * 450;
+    const score = cnt * 200 + pts * 4 + calcRackKeepSynergy(opt) - jokers * 220;
     if (cnt > 0 && score > best.score) {
       best = { sets: chosen.map((s) => s), count: cnt, pts, jokers, score };
     }
@@ -1957,6 +1949,38 @@ function extendMetaListWithRack(sets, remOpt, maxAdd = Infinity) {
   return { extraCount, extraPts, extensions };
 }
 
+function attachRequiredJokersToMetas(sets, extensions, jNeed) {
+  let attached = 0;
+  for (let i = 0; i < sets.length && attached < jNeed; i++) {
+    const s = sets[i];
+    if (s.kind === 'group' && s.types.length < 4) {
+      s.types.push(JOKER_TYPE);
+      s.points += s.num;
+      s.jokers++;
+      if (extensions && extensions[i]) extensions[i].right.push(JOKER_TYPE);
+      attached++;
+    } else if (s.kind === 'run' && s.start + s.len <= 13) {
+      const nVal = s.start + s.len;
+      s.len++;
+      s.types.push(JOKER_TYPE);
+      s.points += nVal;
+      s.jokers++;
+      if (extensions && extensions[i]) extensions[i].right.push(JOKER_TYPE);
+      attached++;
+    } else if (s.kind === 'run' && s.start > 1) {
+      const nVal = s.start - 1;
+      s.start = nVal;
+      s.len++;
+      s.types.unshift(JOKER_TYPE);
+      s.points += nVal;
+      s.jokers++;
+      if (extensions && extensions[i]) extensions[i].left.unshift(JOKER_TYPE);
+      attached++;
+    }
+  }
+  return attached;
+}
+
 function appendRackJokerIfWinning(sets, extensions, remOpt, allowRackJoker) {
   if (!allowRackJoker || remOpt[JOKER_TYPE] <= 0) return { count: 0, pts: 0, jokers: 0 };
   let remTotal = 0;
@@ -1973,7 +1997,7 @@ function appendRackJokerIfWinning(sets, extensions, remOpt, allowRackJoker) {
       s.types.push(JOKER_TYPE);
       s.points += s.num;
       s.jokers++;
-      if (extensions) extensions[i].right.push(JOKER_TYPE);
+      if (extensions && extensions[i]) extensions[i].right.push(JOKER_TYPE);
       count++;
       pts += s.num;
       jokers++;
@@ -1984,7 +2008,7 @@ function appendRackJokerIfWinning(sets, extensions, remOpt, allowRackJoker) {
       s.types.push(JOKER_TYPE);
       s.points += nVal;
       s.jokers++;
-      if (extensions) extensions[i].right.push(JOKER_TYPE);
+      if (extensions && extensions[i]) extensions[i].right.push(JOKER_TYPE);
       count++;
       pts += nVal;
       jokers++;
@@ -1996,7 +2020,7 @@ function appendRackJokerIfWinning(sets, extensions, remOpt, allowRackJoker) {
       s.types.unshift(JOKER_TYPE);
       s.points += nVal;
       s.jokers++;
-      if (extensions) extensions[i].left.unshift(JOKER_TYPE);
+      if (extensions && extensions[i]) extensions[i].left.unshift(JOKER_TYPE);
       count++;
       pts += nVal;
       jokers++;
@@ -2065,7 +2089,7 @@ function solveFastBaseline(boardGroups, rackTiles, allowRackJoker, options = {})
   let extRes = extendMetaListWithRack(workingMetas, tmpOpt, maxExtLimit);
   const needPureForStolenJoker = stolenBoardJokers > 0;
   let pureRes = (allowPureRackSets || needPureForStolenJoker)
-    ? solvePureSetsOnOpt(tmpOpt, stolenBoardJokers > 0 || allowRackJoker, 18)
+    ? solvePureSetsOnOpt(tmpOpt, stolenBoardJokers > 0 || allowRackJoker, 20)
     : { sets: [], count: 0, pts: 0, jokers: 0, score: 0 };
   for (const s of pureRes.sets) {
     for (const tp of s.types) tmpOpt[tp]--;
@@ -2087,7 +2111,7 @@ function solveFastBaseline(boardGroups, rackTiles, allowRackJoker, options = {})
     workingMetas = boardMetas.map((m) => ({ ...m, types: [...m.types] }));
     extRes = extendMetaListWithRack(workingMetas, tmpOpt, maxUseCount);
     pureRes = allowPureRackSets
-      ? solvePureSetsOnOpt(tmpOpt, allowRackJoker, 18)
+      ? solvePureSetsOnOpt(tmpOpt, allowRackJoker, 20)
       : { sets: [], count: 0, pts: 0, jokers: 0, score: 0 };
     for (const s of pureRes.sets) {
       for (const tp of s.types) tmpOpt[tp]--;
@@ -2184,7 +2208,7 @@ function solveFastBaseline(boardGroups, rackTiles, allowRackJoker, options = {})
   if (!getBoardGroups(nextBoard).every((g) => g.valid)) return null;
 
   const keepSynergy = calcRackKeepSynergy(tmpOpt);
-  const score = (isWin ? 1000000 : 0) + usedRackIds.size * 200 + usedRackPts * 3 + keepSynergy - usedRackJokers * 450;
+  const score = (isWin ? 1000000 : 0) + usedRackIds.size * 200 + usedRackPts * 4 + keepSynergy - usedRackJokers * 450;
 
   return {
     nextBoard,
@@ -2202,17 +2226,24 @@ function solveRecombinationScope(boardGroups, rackTiles, allowRackJoker, maxActi
   const { allowPureRackSets = true, maxUseCount = Infinity } = options;
   const rackColors = new Set(rackTiles.filter((t) => !t.isJoker).map((t) => t.color));
   const rackNums = new Set(rackTiles.filter((t) => !t.isJoker).map((t) => t.num));
+  const rackTypeSet = new Set(rackTiles.filter((t) => !t.isJoker).map((t) => tileToType(t)));
   const hasRackJoker = allowRackJoker && rackTiles.some((t) => t.isJoker);
 
   const scoredGroups = boardGroups.map((g, idx) => {
     let relevance = 0;
     const hasBoardJoker = g.tiles.some((t) => t.isJoker);
-    if (hasBoardJoker) relevance += 60;
-    if (g.tiles.length >= 4) relevance += 16;
+    if (hasBoardJoker) relevance += 70;
+    if (g.tiles.length >= 4) relevance += 22;
     for (const t of g.tiles) {
       if (t.isJoker) continue;
-      if (rackNums.has(t.num)) relevance += 12;
+      if (rackNums.has(t.num)) relevance += 14;
       if (rackColors.has(t.color)) relevance += 4;
+      const tp = tileToType(t);
+      const colorBase = Math.floor(tp / 13) * 13;
+      const idxInColor = tp % 13;
+      if (idxInColor > 0 && rackTypeSet.has(colorBase + idxInColor - 1)) relevance += 22;
+      if (idxInColor < 12 && rackTypeSet.has(colorBase + idxInColor + 1)) relevance += 22;
+      if (rackTypeSet.has(tp)) relevance += 10;
     }
     if (hasRackJoker) relevance += 5;
     return { g, idx, relevance };
@@ -2269,7 +2300,7 @@ function solveRecombinationScope(boardGroups, rackTiles, allowRackJoker, maxActi
     return avail[JOKER_TYPE] >= jNeed;
   }
 
-  function evaluateSolution(usedRackCount, usedRackPts, usedRackJokers) {
+  function evaluateSolution(usedRackCount, usedRackPts, usedRackJokers, reqJokersLeft) {
     if (usedRackCount > maxUseCount && usedRackCount < totalRack) return;
 
     const remOpt = new Int8Array(opt);
@@ -2282,34 +2313,66 @@ function solveRecombinationScope(boardGroups, rackTiles, allowRackJoker, maxActi
     const untouchedExt = extendMetaListWithRack(untouchedCopy, remOpt, remainBudget2);
 
     const usedSoFar = usedRackCount + activeExt.extraCount + untouchedExt.extraCount;
-    const canTryPure = allowPureRackSets && (maxUseCount === Infinity || usedSoFar < maxUseCount);
-    const pureRes = canTryPure
-      ? solvePureSetsOnOpt(remOpt, allowRackJoker, 14)
-      : { sets: [], count: 0, pts: 0, jokers: 0, score: 0 };
+    const canTryPure = (allowPureRackSets || reqJokersLeft > 0) && (maxUseCount === Infinity || usedSoFar < maxUseCount);
 
-    if (pureRes.count > 0 && usedSoFar + pureRes.count > maxUseCount && usedSoFar + pureRes.count < totalRack) {
-      pureRes.sets = [];
-      pureRes.count = 0;
-      pureRes.pts = 0;
-      pureRes.jokers = 0;
-    } else {
-      for (const s of pureRes.sets) {
-        for (const tp of s.types) remOpt[tp]--;
-      }
+    let pureRes = { sets: [], count: 0, pts: 0, jokers: 0, score: 0 };
+    if (canTryPure) {
+      const pureOpt = new Int8Array(remOpt);
+      if (!allowRackJoker) pureOpt[JOKER_TYPE] = 0;
+      pureOpt[JOKER_TYPE] += reqJokersLeft;
+      pureRes = solvePureSetsOnOpt(pureOpt, pureOpt[JOKER_TYPE] > 0, 18);
     }
 
-    const jWin = appendRackJokerIfWinning(activeCopy, activeExt.extensions, remOpt, allowRackJoker);
+    let boardJokersUsedInPure = Math.min(reqJokersLeft, pureRes.jokers);
+    let rackJokersUsedInPure = pureRes.jokers - boardJokersUsedInPure;
+    let pureRackTilesCount = pureRes.count - boardJokersUsedInPure;
 
-    const totalUsed = usedSoFar + pureRes.count + jWin.count;
+    if (pureRes.count > 0 && usedSoFar + pureRackTilesCount > maxUseCount && usedSoFar + pureRackTilesCount < totalRack) {
+      pureRes = { sets: [], count: 0, pts: 0, jokers: 0, score: 0 };
+      boardJokersUsedInPure = 0;
+      rackJokersUsedInPure = 0;
+      pureRackTilesCount = 0;
+    } else {
+      for (const s of pureRes.sets) {
+        for (const tp of s.types) {
+          if (tp !== JOKER_TYPE) remOpt[tp]--;
+        }
+      }
+      remOpt[JOKER_TYPE] -= rackJokersUsedInPure;
+    }
+
+    // 남은 보드 조커(reqJokersLeft - boardJokersUsedInPure)를 기존 세트 끝에 부착
+    let leftoverBoardJokers = reqJokersLeft - boardJokersUsedInPure;
+    if (leftoverBoardJokers > 0) {
+      const attachedActive = attachRequiredJokersToMetas(activeCopy, activeExt.extensions, leftoverBoardJokers);
+      leftoverBoardJokers -= attachedActive;
+      if (leftoverBoardJokers > 0) {
+        const attachedUntouched = attachRequiredJokersToMetas(untouchedCopy, untouchedExt.extensions, leftoverBoardJokers);
+        leftoverBoardJokers -= attachedUntouched;
+      }
+      if (leftoverBoardJokers > 0) return;
+    }
+
+    const jWinActive = appendRackJokerIfWinning(activeCopy, activeExt.extensions, remOpt, allowRackJoker);
+    const jWinUntouched = appendRackJokerIfWinning(untouchedCopy, untouchedExt.extensions, remOpt, allowRackJoker);
+
+    const totalUsed = usedSoFar + pureRackTilesCount + jWinActive.count + jWinUntouched.count;
     if (totalUsed <= 0) return;
 
     const isWin = totalUsed === totalRack;
     if (!isWin && totalUsed > maxUseCount) return;
 
-    const totalPts = usedRackPts + activeExt.extraPts + untouchedExt.extraPts + pureRes.pts + jWin.pts;
-    const totalRackJokers = usedRackJokers + pureRes.jokers + jWin.jokers;
+    let pureRackPts = 0;
+    for (const s of pureRes.sets) {
+      for (const tp of s.types) {
+        if (tp !== JOKER_TYPE) pureRackPts += (tp % 13) + 1;
+      }
+    }
+
+    const totalPts = usedRackPts + activeExt.extraPts + untouchedExt.extraPts + pureRackPts + jWinActive.pts + jWinUntouched.pts;
+    const totalRackJokers = usedRackJokers + rackJokersUsedInPure + jWinActive.jokers + jWinUntouched.jokers;
     const keepSynergy = calcRackKeepSynergy(remOpt);
-    const score = (isWin ? 1000000 : 0) + totalUsed * 200 + totalPts * 3 + keepSynergy - totalRackJokers * 450;
+    const score = (isWin ? 1000000 : 0) + totalUsed * 200 + totalPts * 4 + keepSynergy - totalRackJokers * 450;
 
     if (score > bestScore) {
       bestScore = score;
@@ -2349,36 +2412,7 @@ function solveRecombinationScope(boardGroups, rackTiles, allowRackJoker, maxActi
     }
 
     if (targetType === -1) {
-      if (req[JOKER_TYPE] > 0) {
-        const jRem = req[JOKER_TYPE];
-        let attached = 0;
-        const backups = [];
-        for (let i = 0; i < currentSets.length && attached < jRem; i++) {
-          const s = currentSets[i];
-          if (s.kind === 'group' && s.types.length < 4) {
-            backups.push({ idx: i, prev: s });
-            currentSets[i] = { ...s, types: [...s.types, JOKER_TYPE], points: s.points + s.num, jokers: s.jokers + 1 };
-            attached++;
-          } else if (s.kind === 'run' && s.start + s.len <= 13) {
-            backups.push({ idx: i, prev: s });
-            const nVal = s.start + s.len;
-            currentSets[i] = { ...s, len: s.len + 1, types: [...s.types, JOKER_TYPE], points: s.points + nVal, jokers: s.jokers + 1 };
-            attached++;
-          } else if (s.kind === 'run' && s.start > 1) {
-            backups.push({ idx: i, prev: s });
-            const nVal = s.start - 1;
-            currentSets[i] = { ...s, start: nVal, len: s.len + 1, types: [JOKER_TYPE, ...s.types], points: s.points + nVal, jokers: s.jokers + 1 };
-            attached++;
-          }
-        }
-        if (attached === jRem) {
-          evaluateSolution(usedRackCount, usedRackPts, usedRackJokers);
-        }
-        for (const b of backups) currentSets[b.idx] = b.prev;
-        return;
-      }
-
-      evaluateSolution(usedRackCount, usedRackPts, usedRackJokers);
+      evaluateSolution(usedRackCount, usedRackPts, usedRackJokers, req[JOKER_TYPE]);
       return;
     }
 
@@ -2430,47 +2464,51 @@ function solveRecombinationScope(boardGroups, rackTiles, allowRackJoker, maxActi
     rackPools[tileToType(t)].push(t);
   }
 
+  function popForType(tp) {
+    let obj = activeBoardPools[tp].pop();
+    if (!obj) {
+      obj = rackPools[tp].pop();
+      if (!obj) return null;
+      usedRackIds.add(obj.id);
+    }
+    return obj;
+  }
+
   const concreteSets = [];
   const usedRackIds = new Set();
 
   for (const s of [...best.activeSets, ...best.pureSets]) {
     const tiles = [];
     for (const tp of s.types) {
-      let obj = activeBoardPools[tp].pop();
-      if (!obj) {
-        obj = rackPools[tp].pop();
-        if (!obj) return null;
-        usedRackIds.add(obj.id);
-      }
+      const obj = popForType(tp);
+      if (!obj) return null;
       tiles.push(obj);
     }
     if (!validateSet(tiles).valid) return null;
     concreteSets.push(tiles);
   }
 
-  for (let i = 0; i < 53; i++) {
-    if (activeBoardPools[i].length > 0) return null;
-  }
-
   for (let i = 0; i < untouchedGroups.length; i++) {
     const ext = best.untouchedExtensions[i];
     const leftTiles = [];
     for (const tp of ext.left) {
-      const obj = rackPools[tp].pop();
+      const obj = popForType(tp);
       if (!obj) return null;
-      usedRackIds.add(obj.id);
       leftTiles.push(obj);
     }
     const rightTiles = [];
     for (const tp of ext.right) {
-      const obj = rackPools[tp].pop();
+      const obj = popForType(tp);
       if (!obj) return null;
-      usedRackIds.add(obj.id);
       rightTiles.push(obj);
     }
     const finalTiles = [...leftTiles, ...untouchedGroups[i].tiles, ...rightTiles];
     if (!validateSet(finalTiles).valid) return null;
     concreteSets.push(finalTiles);
+  }
+
+  for (let i = 0; i < 53; i++) {
+    if (activeBoardPools[i].length > 0) return null;
   }
 
   if (usedRackIds.size === 0) return null;
@@ -2499,12 +2537,19 @@ function solveRecombinationPro(boardGroups, rackTiles, allowRackJoker, options =
   if (fast) candidates.push(fast);
 
   if (boardGroups.length > 0 && !(fast && fast.isWin && fast.usedRackJokers === 0)) {
-    const smallScope = solveRecombinationScope(boardGroups, rackTiles, allowRackJoker, 5, 35, options);
-    if (smallScope) candidates.push(smallScope);
+    const scope6 = solveRecombinationScope(boardGroups, rackTiles, allowRackJoker, 6, 55, options);
+    if (scope6) candidates.push(scope6);
 
-    if (boardGroups.length > 5 && !(smallScope && smallScope.isWin && smallScope.usedRackJokers === 0)) {
-      const largeScope = solveRecombinationScope(boardGroups, rackTiles, allowRackJoker, 9, 55, options);
-      if (largeScope) candidates.push(largeScope);
+    const bestSoFar = candidates.reduce((acc, c) => (!acc || c.score > acc.score ? c : acc), null);
+    if (boardGroups.length > 6 && !(bestSoFar && bestSoFar.isWin && bestSoFar.usedRackJokers === 0)) {
+      const scope11 = solveRecombinationScope(boardGroups, rackTiles, allowRackJoker, 11, 85, options);
+      if (scope11) candidates.push(scope11);
+    }
+
+    const bestSoFar2 = candidates.reduce((acc, c) => (!acc || c.score > acc.score ? c : acc), null);
+    if (boardGroups.length > 11 && !(bestSoFar2 && bestSoFar2.isWin && bestSoFar2.usedRackJokers === 0)) {
+      const scope15 = solveRecombinationScope(boardGroups, rackTiles, allowRackJoker, 15, 100, options);
+      if (scope15) candidates.push(scope15);
     }
   }
 
@@ -2628,21 +2673,76 @@ function animateAIMoveToTarget(room, ai, targetBoard, usedRackIds, onComplete) {
   room.aiStepTimeouts.push(finishId);
 }
 
-function getOpponentThreatInfo(room, ai) {
+function analyzeOpponentsThreat(room, ai) {
   let minOpponentTiles = Infinity;
+  let minOppLeftAfterPlay = Infinity;
+  let someoneCanWinNextTurn = false;
   let anyOpponentMelded = false;
+  const boardGroups = getBoardGroups(room.board);
+
   for (const p of room.players) {
     if (p.sessionId === ai.sessionId) continue;
-    const cnt = getRackTiles(p).length;
-    if (cnt < minOpponentTiles) minOpponentTiles = cnt;
+    const oppRack = getRackTiles(p);
+    if (oppRack.length < minOpponentTiles) minOpponentTiles = oppRack.length;
     if (p.hasMelded) anyOpponentMelded = true;
+
+    let oppLeft = oppRack.length;
+    if (!p.hasMelded) {
+      const meld = solveInitialMeldInternal(oppRack, true, 16);
+      if (meld) {
+        if (meld.isWin) {
+          someoneCanWinNextTurn = true;
+          oppLeft = 0;
+        } else {
+          oppLeft = oppRack.length - meld.tilesUsed;
+        }
+      }
+    } else {
+      const fast = solveFastBaseline(boardGroups, oppRack, true);
+      if (fast) {
+        oppLeft = Math.min(oppLeft, oppRack.length - fast.usedCount);
+        if (fast.isWin) someoneCanWinNextTurn = true;
+      }
+      if (!someoneCanWinNextTurn && boardGroups.length > 0 && oppRack.length <= 12) {
+        const rec = solveRecombinationScope(boardGroups, oppRack, true, 6, 22);
+        if (rec) {
+          oppLeft = Math.min(oppLeft, oppRack.length - rec.usedCount);
+          if (rec.isWin) someoneCanWinNextTurn = true;
+        }
+      }
+    }
+    if (oppLeft < minOppLeftAfterPlay) minOppLeftAfterPlay = oppLeft;
   }
+
+  const isFinalRound = room.finalRoundTurnsLeft !== null;
+  const isPoolNearlyEmpty = room.pool.length <= 4;
   return {
     minOpponentTiles,
+    minOppLeftAfterPlay,
+    someoneCanWinNextTurn,
+    someoneNearWin: minOppLeftAfterPlay <= 2,
     anyOpponentMelded,
     poolCount: room.pool.length,
-    isFinalRound: room.finalRoundTurnsLeft !== null,
+    isFinalRound,
+    isCriticalEmergency: someoneCanWinNextTurn || isFinalRound || isPoolNearlyEmpty,
   };
+}
+
+function wouldBoardGiftOpponentWin(room, ai, nextBoard) {
+  const nextGroups = getBoardGroups(nextBoard);
+  for (const p of room.players) {
+    if (p.sessionId === ai.sessionId) continue;
+    if (!p.hasMelded) continue;
+    const oppRack = getRackTiles(p);
+    if (oppRack.length > 10) continue;
+    const fast = solveFastBaseline(nextGroups, oppRack, true);
+    if (fast && fast.isWin) return true;
+    if (oppRack.length <= 6) {
+      const rec = solveRecombinationScope(nextGroups, oppRack, true, 6, 18);
+      if (rec && rec.isWin) return true;
+    }
+  }
+  return false;
 }
 
 function executeAITurn(room) {
@@ -2652,124 +2752,96 @@ function executeAITurn(room) {
 
   const actorLabel = ai.isAI ? ai.name : `${ai.name}(🤖 AI대리)`;
   const rackTiles = getRackTiles(ai);
-  const threat = getOpponentThreatInfo(room, ai);
+  const threat = analyzeOpponentsThreat(room, ai);
   const hasRackJoker = rackTiles.some((t) => t.isJoker);
-  const isCriticalEmergency = threat.minOpponentTiles <= 3 || threat.poolCount <= 6 || threat.isFinalRound;
 
   if (!ai.hasMelded) {
-    let meld = solveInitialMeldInternal(rackTiles, false, 45);
+    // 1. 한방에 손패 전체를 내려놓고 끝낼 수 있는지 최우선 탐색 (조커 미사용 -> 조커 포함)
+    let meld = solveInitialMeldInternal(rackTiles, false, 80);
+    const meldWithJoker = hasRackJoker ? solveInitialMeldInternal(rackTiles, true, 80) : null;
 
-    if ((!meld || !meld.isWin) && hasRackJoker) {
-      const meldWithJoker = solveInitialMeldInternal(rackTiles, true, 45);
-      if (meldWithJoker) {
-        if (meldWithJoker.isWin) {
-          meld = meldWithJoker;
-        } else if (!meld && isCriticalEmergency) {
-          meld = meldWithJoker;
+    let chosenMeld = null;
+    if (meld && meld.isWin) {
+      chosenMeld = meld;
+    } else if (meldWithJoker && meldWithJoker.isWin) {
+      chosenMeld = meldWithJoker;
+    } else if (threat.isCriticalEmergency) {
+      // 상대가 다음 턴에 끝낼 수 있거나 파이널 라운드/더미 4장 이하인 위기 시, 미등록 200점 벌점을 피하기 위해 등록
+      chosenMeld = meld || meldWithJoker;
+    } else if (threat.someoneNearWin && meld && meld.points >= 45) {
+      // 상대가 1~2장 남기고 끝내기 직전인 경우에만 고점 등록 고려 (단, 내 패로 상대가 바로 끝내게 되면 킵)
+      chosenMeld = meld;
+    }
+
+    if (chosenMeld && chosenMeld.sets.length > 0) {
+      const simBoard = cloneBoard(room.board);
+      const placedIds = new Set();
+      let ok = true;
+
+      for (const tiles of chosenMeld.sets) {
+        const spot = findEmptySpotOnBoard(simBoard, tiles.length);
+        if (!spot) {
+          ok = false;
+          break;
+        }
+        for (let i = 0; i < tiles.length; i++) {
+          simBoard[spot.row][spot.col + i] = tiles[i];
+          placedIds.add(tiles[i].id);
+        }
+      }
+
+      const safeToPlay = chosenMeld.isWin || threat.isCriticalEmergency || !wouldBoardGiftOpponentWin(room, ai, simBoard);
+      if (ok && placedIds.size > 0 && safeToPlay) {
+        const nextRack = ai.rack.map((t) => (t && placedIds.has(t.id) ? null : t));
+        const verified = verifyBoardAndRackMove(room, ai, simBoard, nextRack);
+        if (verified) {
+          ai.holdTurns = 0;
+          animateAIMoveToTarget(room, ai, verified.board, placedIds, () => {
+            ai.hasMelded = true;
+            room.consecutivePasses = 0;
+            if (getRackTiles(ai).length === 0) {
+              triggerGameOver(room, ai, `${actorLabel} 승리!`);
+              return;
+            }
+            advanceToNextPlayer(room, { msg: `${actorLabel}님이 ${chosenMeld.points}점으로 첫 등록했습니다! 🧠`, tone: 'success' });
+          });
+          return;
         }
       }
     }
-
-    if (meld && meld.sets.length > 0) {
-      const remainingAfter = rackTiles.length - meld.tilesUsed;
-      const isPressured =
-        threat.minOpponentTiles <= 4 ||
-        threat.isFinalRound ||
-        threat.poolCount <= 8 ||
-        rackTiles.length >= 16 ||
-        remainingAfter <= 3;
-      const shouldPlayMeld = meld.isWin || isPressured || Math.random() < 0.10;
-
-      if (shouldPlayMeld) {
-        const simBoard = cloneBoard(room.board);
-        const placedIds = new Set();
-        let ok = true;
-
-        for (const tiles of meld.sets) {
-          const spot = findEmptySpotOnBoard(simBoard, tiles.length);
-          if (!spot) {
-            ok = false;
-            break;
-          }
-          for (let i = 0; i < tiles.length; i++) {
-            simBoard[spot.row][spot.col + i] = tiles[i];
-            placedIds.add(tiles[i].id);
-          }
-        }
-
-        if (ok && placedIds.size > 0) {
-          const nextRack = ai.rack.map((t) => (t && placedIds.has(t.id) ? null : t));
-          const verified = verifyBoardAndRackMove(room, ai, simBoard, nextRack);
-          if (verified) {
-            ai.holdTurns = 0;
-            animateAIMoveToTarget(room, ai, verified.board, placedIds, () => {
-              ai.hasMelded = true;
-              room.consecutivePasses = 0;
-              if (getRackTiles(ai).length === 0) {
-                triggerGameOver(room, ai, `${actorLabel} 승리!`);
-                return;
-              }
-              advanceToNextPlayer(room, { msg: `${actorLabel}님이 ${meld.points}점으로 첫 등록했습니다! 🧠`, tone: 'success' });
-            });
-            return;
-          }
-        }
-      } else {
-        ai.holdTurns = (ai.holdTurns || 0) + 1;
-      }
-    }
+    ai.holdTurns = (ai.holdTurns || 0) + 1;
   } else {
     const boardGroups = getBoardGroups(room.board);
 
+    // 1. 조커 미사용 & 조커 사용 한방 승리(isWin) 최우선 탐색
     let chosenMove = solveRecombinationPro(boardGroups, rackTiles, false);
     if ((!chosenMove || !chosenMove.isWin) && hasRackJoker) {
       const winWithJoker = solveRecombinationPro(boardGroups, rackTiles, true);
       if (winWithJoker && winWithJoker.isWin) {
         chosenMove = winWithJoker;
       } else if (
-        isCriticalEmergency &&
+        threat.isCriticalEmergency &&
         winWithJoker &&
-        (!chosenMove || winWithJoker.usedCount >= chosenMove.usedCount + 2 || threat.isFinalRound)
+        (!chosenMove || winWithJoker.usedPoints >= chosenMove.usedPoints + 25 || threat.isFinalRound)
       ) {
         chosenMove = winWithJoker;
       }
     }
 
     let finalPlay = null;
-
     if (chosenMove && chosenMove.isWin) {
+      // 한방에 끝낼 수 있으면 100% 즉시 전부 투하!
       finalPlay = chosenMove;
-    } else if (isCriticalEmergency) {
+    } else if (threat.isCriticalEmergency && chosenMove) {
+      // 상대가 다음 턴에 이길 수 있거나 파이널 라운드/더미 소진 임박 시 실점 최소화 투하
       finalPlay = chosenMove;
-    } else {
-      const paceMove = solveRecombinationPro(boardGroups, rackTiles, false, {
-        allowPureRackSets: false,
-        maxUseCount: 2,
-      });
-      const smallMove = paceMove || solveRecombinationPro(boardGroups, rackTiles, false, {
-        allowPureRackSets: rackTiles.length <= 4,
-        maxUseCount: 2,
-      });
-
-      if (rackTiles.length <= 7) {
-        if (chosenMove && rackTiles.length - chosenMove.usedCount <= 1) {
-          finalPlay = chosenMove;
-        } else if (smallMove) {
-          const paceProb = threat.minOpponentTiles <= 5 ? 0.45 : 0.15;
-          if (Math.random() < paceProb) {
-            finalPlay = smallMove;
-          }
-        } else if (chosenMove && threat.minOpponentTiles <= 5 && chosenMove.usedCount <= 3) {
-          finalPlay = chosenMove;
-        }
-      } else if (rackTiles.length >= 15) {
-        finalPlay = smallMove || chosenMove;
-      } else {
-        if (Math.random() < 0.10) {
-          finalPlay = smallMove || (chosenMove && chosenMove.usedCount <= 3 ? chosenMove : null);
-        }
+    } else if (threat.someoneNearWin && chosenMove && rackTiles.length - chosenMove.usedCount <= 1) {
+      // 상대가 거의 끝나갈 때 본인도 1장 이하로 줄여 압박 가능한 경우에만 제한적으로 투하
+      if (!wouldBoardGiftOpponentWin(room, ai, chosenMove.nextBoard)) {
+        finalPlay = chosenMove;
       }
     }
+    // 그 외 평상시에는 패를 풀지 않고 100% 킵 (finalPlay = null -> 1장 뽑기)
 
     if (finalPlay && finalPlay.usedRackIds.size > 0) {
       const nextRack = ai.rack.map((t) => (t && finalPlay.usedRackIds.has(t.id) ? null : t));
