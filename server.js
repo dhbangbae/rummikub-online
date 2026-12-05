@@ -1,3 +1,5 @@
+아래 server.js 전체 코드를 그대로 복사해 붙여넣기 하시면 됩니다.
+
 'use strict';
 
 const path = require('path');
@@ -26,6 +28,12 @@ const GRID_ROWS = 8;
 const TURN_SECONDS = 40;
 const AI_NAMES = ['Congo', 'Daphne', 'Vera'];
 const JOKER_TYPE = 52;
+const ROTATION_PATTERNS = [
+  { indices: [0, 1, 2, 3], label: '1·2·3·4' },
+  { indices: [0, 3, 2, 1], label: '1·4·3·2' },
+  { indices: [0, 2, 1, 3], label: '1·3·2·4' },
+  { indices: [0, 2, 3, 1], label: '1·3·4·2' },
+];
 
 const rooms = new Map(); // code -> room
 const lobbyUsers = new Map(); // socket.id -> { sessionId, name, socketId }
@@ -175,6 +183,13 @@ function generateRoomCode() {
     if (!rooms.has(code)) return code;
   }
   return String(Math.floor(1000 + Math.random() * 9000));
+}
+
+function shuffleArray(arr) {
+  for (let i = arr.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [arr[i], arr[j]] = [arr[j], arr[i]];
+  }
 }
 
 // ==================== RUMMIKUB VALIDATION ====================
@@ -517,6 +532,16 @@ function sortInitialRack(player) {
 }
 
 // ==================== STATE BROADCASTING ====================
+function getRotationInfo(room) {
+  if (!room.rotationState) return null;
+  const pat = ROTATION_PATTERNS[room.rotationState.gameInCycle - 1] || ROTATION_PATTERNS[0];
+  return {
+    cycle: room.rotationState.cycle,
+    gameInCycle: room.rotationState.gameInCycle,
+    patternLabel: pat.label,
+  };
+}
+
 function buildRoomPayloadFor(room, targetSessionId) {
   const meIdx = room.players.findIndex((p) => p.sessionId === targetSessionId);
   const me = meIdx >= 0 ? room.players[meIdx] : null;
@@ -529,6 +554,7 @@ function buildRoomPayloadFor(room, targetSessionId) {
     phase: room.phase,
     maxPlayers: room.maxPlayers,
     aiDifficulty: room.aiDifficulty || 'pro',
+    rotationInfo: getRotationInfo(room),
     hostSessionId: room.hostSessionId,
     currentPlayerIndex: room.currentPlayerIndex,
     poolCount: room.pool.length,
@@ -645,10 +671,13 @@ function closeRoomCompletely(room, message = '방 개설자가 방을 종료했�
   broadcastLobbyUpdate();
 }
 
-function startGameInRoom(room, fillWithAI = false) {
+function startGameInRoom(room, fillWithAI = false, isPlayAgain = false) {
   clearRoomTimers(room);
 
   room.aiDifficulty = 'pro';
+
+  const prevExistingAIs = room.players.filter((p) => p.isAI);
+  const prevSessionIds = Array.isArray(room.lastPlayerSessionIds) ? room.lastPlayerSessionIds : [];
 
   // 연결이 유지된 기존 인간 플레이어만 유지
   room.players = room.players.filter((p) => !p.isAI && !p.hasLeft && p.connected);
@@ -681,19 +710,39 @@ function startGameInRoom(room, fillWithAI = false) {
   }
 
   if (fillWithAI) {
+    // 다시 하기 시 기존 AI의 sessionId와 이름을 유지해 세트 점수 누적 및 로테이션을 보존
+    const reusedAIs = isPlayAgain ? [...prevExistingAIs] : [];
+    const usedNames = new Set(room.players.map((p) => p.name));
     let aiIdx = 0;
+
     while (room.players.length < room.maxPlayers) {
-      room.players.push({
-        sessionId: `ai-${Date.now()}-${aiIdx}`,
-        socketId: null,
-        name: AI_NAMES[aiIdx % AI_NAMES.length],
-        isAI: true,
-        connected: true,
-        hasLeft: false,
-        hasMelded: false,
-        holdTurns: 0,
-        rack: [],
-      });
+      if (reusedAIs.length > 0) {
+        const aiPlayer = reusedAIs.shift();
+        aiPlayer.connected = true;
+        aiPlayer.hasLeft = false;
+        aiPlayer.hasMelded = false;
+        aiPlayer.holdTurns = 0;
+        aiPlayer.rack = [];
+        usedNames.add(aiPlayer.name);
+        room.players.push(aiPlayer);
+      } else {
+        let aiName = AI_NAMES[aiIdx % AI_NAMES.length];
+        if (usedNames.has(aiName)) {
+          aiName = AI_NAMES.find((n) => !usedNames.has(n)) || `AI-${aiIdx + 1}`;
+        }
+        usedNames.add(aiName);
+        room.players.push({
+          sessionId: `ai-${Date.now()}-${aiIdx}-${Math.random().toString(36).slice(2, 5)}`,
+          socketId: null,
+          name: aiName,
+          isAI: true,
+          connected: true,
+          hasLeft: false,
+          hasMelded: false,
+          holdTurns: 0,
+          rack: [],
+        });
+      }
       aiIdx++;
     }
   }
@@ -707,11 +756,63 @@ function startGameInRoom(room, fillWithAI = false) {
     if (nextHuman) room.hostSessionId = nextHuman.sessionId;
   }
 
-  // 무작위 추첨으로 1번(선) 및 자리 순서 배정 (Fisher-Yates Shuffle)
-  for (let i = room.players.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
-    [room.players[i], room.players[j]] = [room.players[j], room.players[i]];
+  const currentSids = new Set(room.players.map((p) => p.sessionId));
+  const sameParticipants =
+    isPlayAgain &&
+    prevSessionIds.length === room.players.length &&
+    prevSessionIds.every((sid) => currentSids.has(sid));
+
+  const canContinueRotation =
+    sameParticipants &&
+    room.players.length === 4 &&
+    room.rotationState &&
+    Array.isArray(room.rotationState.baseOrder) &&
+    room.rotationState.baseOrder.length === 4 &&
+    room.rotationState.baseOrder.every((sid) => currentSids.has(sid));
+
+  let startOrderToastMsg = '';
+
+  if (canContinueRotation) {
+    const nextGameInCycle = room.rotationState.gameInCycle + 1;
+    if (nextGameInCycle > 4) {
+      // 5번째 게임(새 회차): 순서를 다시 정해서 반복 + 새 회차 점수 집계 시작
+      room.rotationState.cycle += 1;
+      room.rotationState.gameInCycle = 1;
+      shuffleArray(room.players);
+      room.rotationState.baseOrder = room.players.map((p) => p.sessionId);
+      room.setScoreHistory = [];
+      const orderStr = room.players.map((p, i) => `${i + 1}.${p.name}`).join(' → ');
+      startOrderToastMsg = `🎲 ${room.rotationState.cycle}회차 1세트! 순서를 다시 추첨했습니다: ${orderStr}`;
+    } else {
+      // 2, 3, 4번째 게임: 1432 -> 1324 -> 1342 로테이션 적용 (승패 무관)
+      room.rotationState.gameInCycle = nextGameInCycle;
+      const pattern = ROTATION_PATTERNS[nextGameInCycle - 1];
+      const bySid = new Map(room.players.map((p) => [p.sessionId, p]));
+      room.players = pattern.indices.map((idx) => bySid.get(room.rotationState.baseOrder[idx]));
+      const cyclePrefix = room.rotationState.cycle > 1 ? `${room.rotationState.cycle}회차 ` : '';
+      const orderStr = room.players.map((p, i) => `${i + 1}.${p.name}`).join(' → ');
+      startOrderToastMsg = `🔄 ${cyclePrefix}${nextGameInCycle}세트 로테이션 (${pattern.label}): ${orderStr}`;
+    }
+  } else {
+    // 첫 게임 또는 인원 변동 시 무작위 추첨으로 1번(선) 및 기본 순서 배정
+    shuffleArray(room.players);
+    if (!sameParticipants) {
+      room.setScoreHistory = [];
+    }
+    if (room.players.length === 4) {
+      room.rotationState = {
+        cycle: 1,
+        gameInCycle: 1,
+        baseOrder: room.players.map((p) => p.sessionId),
+      };
+    } else {
+      room.rotationState = null;
+    }
+    const orderStr = room.players.map((p, i) => `${i + 1}.${p.name}`).join(' → ');
+    startOrderToastMsg = `🎲 무작위 추첨 결과 [${room.players[0].name}]님이 1번(선)으로 배정되었습니다! (${orderStr})`;
   }
+
+  room.lastPlayerSessionIds = room.players.map((p) => p.sessionId);
 
   room.phase = 'playing';
   room.pool = createDeck();
@@ -744,7 +845,7 @@ function startGameInRoom(room, fillWithAI = false) {
     });
   }
   io.to(room.code).emit('room:toast', {
-    msg: `🎲 무작위 추첨 결과 [${room.players[0].name}]님이 1번(선)으로 배정되었습니다!`,
+    msg: startOrderToastMsg,
     tone: 'success',
   });
   return { ok: true };
@@ -1025,6 +1126,7 @@ function computeFinalScores(room, forcedWinnerSessionId = null) {
     const isWinner = e.player.sessionId === winnerEntry.player.sessionId;
     if (isWinner) {
       return {
+        sessionId: e.player.sessionId,
         name: e.player.name,
         isAI: e.player.isAI,
         isWinner: true,
@@ -1037,6 +1139,7 @@ function computeFinalScores(room, forcedWinnerSessionId = null) {
     const adjustedLoss = Math.max(0, e.rawSum - minSum);
     totalWinnerGain += adjustedLoss;
     return {
+      sessionId: e.player.sessionId,
       name: e.player.name,
       isAI: e.player.isAI,
       isWinner: false,
@@ -1084,6 +1187,81 @@ function triggerGameOver(room, winner, subtitle, precomputed = null) {
 
   const result = precomputed || computeFinalScores(room, winner.sessionId);
 
+  if (!Array.isArray(room.setScoreHistory)) room.setScoreHistory = [];
+  const setNumber = room.setScoreHistory.length + 1;
+  const scoresBySessionId = {};
+  for (const r of result.rows) {
+    scoresBySessionId[r.sessionId] = r.adjustedScore;
+  }
+  room.setScoreHistory.push({
+    setNumber,
+    winnerSessionId: result.winner.sessionId,
+    winnerName: result.winner.name,
+    scoresBySessionId,
+  });
+
+  const rowBySid = new Map(result.rows.map((r) => [r.sessionId, r]));
+  const standings = room.players.map((p) => {
+    const setScores = room.setScoreHistory.map((s) =>
+      Object.prototype.hasOwnProperty.call(s.scoresBySessionId, p.sessionId)
+        ? s.scoresBySessionId[p.sessionId]
+        : null
+    );
+    const totalScore = setScores.reduce((acc, v) => acc + (typeof v === 'number' ? v : 0), 0);
+    const wins = room.setScoreHistory.filter((s) => s.winnerSessionId === p.sessionId).length;
+    const curRow = rowBySid.get(p.sessionId);
+    return {
+      sessionId: p.sessionId,
+      name: p.name,
+      isAI: p.isAI,
+      setScores,
+      totalScore,
+      wins,
+      currentSetScore: curRow ? curRow.adjustedScore : 0,
+      currentRawSum: curRow ? curRow.rawSum : 0,
+      currentLeftCount: curRow ? curRow.leftCount : 0,
+      isCurrentWinner: curRow ? curRow.isWinner : false,
+    };
+  });
+
+  standings.sort((a, b) => {
+    if (b.totalScore !== a.totalScore) return b.totalScore - a.totalScore;
+    if (b.currentSetScore !== a.currentSetScore) return b.currentSetScore - a.currentSetScore;
+    return b.wins - a.wins;
+  });
+
+  let overallRank = 1;
+  standings.forEach((s, idx) => {
+    if (idx > 0 && s.totalScore < standings[idx - 1].totalScore) {
+      overallRank = idx + 1;
+    }
+    s.rank = overallRank;
+  });
+
+  let nextOrderPreview = null;
+  const rotationInfo = getRotationInfo(room);
+  if (rotationInfo && room.players.length === 4 && room.rotationState?.baseOrder?.length === 4) {
+    const bySid = new Map(room.players.map((p) => [p.sessionId, p.name]));
+    if (rotationInfo.gameInCycle < 4) {
+      const nextPattern = ROTATION_PATTERNS[rotationInfo.gameInCycle];
+      nextOrderPreview = {
+        isReshuffle: false,
+        nextSet: rotationInfo.gameInCycle + 1,
+        cycle: rotationInfo.cycle,
+        patternLabel: nextPattern.label,
+        names: nextPattern.indices.map((i) => bySid.get(room.rotationState.baseOrder[i]) || '?'),
+      };
+    } else {
+      nextOrderPreview = {
+        isReshuffle: true,
+        nextSet: 1,
+        cycle: rotationInfo.cycle + 1,
+        patternLabel: '1·2·3·4 (재추첨)',
+        names: null,
+      };
+    }
+  }
+
   room.gameOverData = {
     winnerName: result.winner.name,
     winnerSessionId: result.winner.sessionId,
@@ -1091,6 +1269,10 @@ function triggerGameOver(room, winner, subtitle, precomputed = null) {
     minSum: result.minSum,
     totalLoserPenalty: result.totalLoserPenalty,
     rows: result.rows,
+    rotationInfo,
+    setCount: room.setScoreHistory.length,
+    standings,
+    nextOrderPreview,
   };
 
   // 방 채팅창에 승리 안내 시스템 메시지 추가 및 전송
@@ -1100,7 +1282,7 @@ function triggerGameOver(room, winner, subtitle, precomputed = null) {
     type: 'system',
     senderName: '시스템',
     sessionId: null,
-    text: `🏆 [${result.winner.name}]님이 게임에서 승리했습니다!${gainText}`,
+    text: `🏆 [${result.winner.name}]님이 ${setNumber}세트에서 승리했습니다!${gainText}`,
     timestamp: Date.now(),
   };
   if (!Array.isArray(room.messages)) room.messages = [];
@@ -1111,7 +1293,7 @@ function triggerGameOver(room, winner, subtitle, precomputed = null) {
   io.to(room.code).emit('room:chatMessage', winEntry);
 
   // 클럽 채팅창에도 경기 결과 알림
-  pushLobbySystemMessage(`🏆 게임방 [${room.code}] 경기 종료! [${result.winner.name}]님이 승리했습니다!${gainText}`);
+  pushLobbySystemMessage(`🏆 게임방 [${room.code}] ${setNumber}세트 종료! [${result.winner.name}]님이 승리했습니다!${gainText}`);
 
   broadcastRoom(room);
 }
@@ -2873,6 +3055,9 @@ io.on('connection', (socket) => {
       cleanupTimeout: null,
       messages: [],
       gameOverData: null,
+      setScoreHistory: [],
+      rotationState: null,
+      lastPlayerSessionIds: [],
     };
 
     rooms.set(code, room);
@@ -2905,6 +3090,21 @@ io.on('connection', (socket) => {
         byName.sessionId = sid;
         if (room.hostSessionId === oldSid) room.hostSessionId = sid;
         if (room.finalRoundTriggerSessionId === oldSid) room.finalRoundTriggerSessionId = sid;
+        if (room.rotationState && Array.isArray(room.rotationState.baseOrder)) {
+          room.rotationState.baseOrder = room.rotationState.baseOrder.map((id) => (id === oldSid ? sid : id));
+        }
+        if (Array.isArray(room.lastPlayerSessionIds)) {
+          room.lastPlayerSessionIds = room.lastPlayerSessionIds.map((id) => (id === oldSid ? sid : id));
+        }
+        if (Array.isArray(room.setScoreHistory)) {
+          for (const entry of room.setScoreHistory) {
+            if (entry.winnerSessionId === oldSid) entry.winnerSessionId = sid;
+            if (entry.scoresBySessionId && Object.prototype.hasOwnProperty.call(entry.scoresBySessionId, oldSid)) {
+              entry.scoresBySessionId[sid] = entry.scoresBySessionId[oldSid];
+              delete entry.scoresBySessionId[oldSid];
+            }
+          }
+        }
         existing = byName;
       }
     }
@@ -3030,7 +3230,7 @@ io.on('connection', (socket) => {
     if (!room) return cb({ error: '방을 찾을 수 없습니다.' });
     if (room.hostSessionId !== sid) return cb({ error: '방장만 게임을 시작할 수 있습니다.' });
 
-    const res = startGameInRoom(room, Boolean(fillWithAI));
+    const res = startGameInRoom(room, Boolean(fillWithAI), false);
     if (res.error) return cb(res);
     cb({ ok: true });
     broadcastLobbyUpdate();
@@ -3224,9 +3424,10 @@ io.on('connection', (socket) => {
     const room = rooms.get(socket.data.roomCode);
     if (!room) return cb({ error: '방을 찾을 수 없습니다.' });
     if (room.hostSessionId !== socket.data.sessionId) return cb({ error: '방장만 다시 시작할 수 있습니다.' });
+    if (room.phase !== 'gameover') return cb({ error: '게임 종료 후에만 다시 시작할 수 있습니다.' });
 
     const hadAI = room.players.some((p) => p.isAI);
-    const res = startGameInRoom(room, hadAI);
+    const res = startGameInRoom(room, hadAI, true);
     if (res.error) return cb(res);
     cb({ ok: true });
     broadcastLobbyUpdate();
