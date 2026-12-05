@@ -190,6 +190,13 @@ function shuffleArray(arr) {
   }
 }
 
+function rotatePlayersToWinner(players, winnerSessionId) {
+  if (!winnerSessionId || !Array.isArray(players) || players.length === 0) return players;
+  const winIdx = players.findIndex((p) => p.sessionId === winnerSessionId);
+  if (winIdx <= 0) return players;
+  return [...players.slice(winIdx), ...players.slice(0, winIdx)];
+}
+
 // ==================== RUMMIKUB VALIDATION ====================
 function validateSet(tiles) {
   if (!tiles || tiles.length < 3) return { valid: false, type: null, points: 0 };
@@ -773,29 +780,34 @@ function startGameInRoom(room, fillWithAI = false, isPlayAgain = false) {
   if (canContinueRotation) {
     const nextGameInCycle = room.rotationState.gameInCycle + 1;
     if (nextGameInCycle > 4) {
-      // 5번째 게임(새 회차): 순서를 다시 정해서 반복 + 새 회차 점수 집계 시작
+      // 5번째 게임(새 회차): 기본 순서를 다시 정해서 반복하되, 전 판 승자가 선(1번)이 되도록 원형 회전
       room.rotationState.cycle += 1;
       room.rotationState.gameInCycle = 1;
       shuffleArray(room.players);
       room.rotationState.baseOrder = room.players.map((p) => p.sessionId);
+      room.players = rotatePlayersToWinner(room.players, room.lastWinnerSessionId);
       room.setScoreHistory = [];
       const orderStr = room.players.map((p, i) => `${i + 1}.${p.name}`).join(' → ');
-      startOrderToastMsg = `🎲 ${room.rotationState.cycle}회차 1세트! 순서를 다시 추첨했습니다: ${orderStr}`;
+      startOrderToastMsg = `🎲 ${room.rotationState.cycle}회차 1세트! 순서를 다시 추첨했습니다 (전판 승자 ${room.players[0].name}님 선): ${orderStr}`;
     } else {
-      // 2, 3, 4번째 게임: 1432 -> 1324 -> 1342 로테이션 적용 (승패 무관)
+      // 2, 3, 4번째 게임: 1432 -> 1324 -> 1342 순서를 유지하되 전 판 승자가 선(1번)이 되도록 원형 회전
       room.rotationState.gameInCycle = nextGameInCycle;
       const pattern = ROTATION_PATTERNS[nextGameInCycle - 1];
       const bySid = new Map(room.players.map((p) => [p.sessionId, p]));
-      room.players = pattern.indices.map((idx) => bySid.get(room.rotationState.baseOrder[idx]));
+      const ordered = pattern.indices.map((idx) => bySid.get(room.rotationState.baseOrder[idx]));
+      room.players = rotatePlayersToWinner(ordered, room.lastWinnerSessionId);
       const cyclePrefix = room.rotationState.cycle > 1 ? `${room.rotationState.cycle}회차 ` : '';
       const orderStr = room.players.map((p, i) => `${i + 1}.${p.name}`).join(' → ');
-      startOrderToastMsg = `🔄 ${cyclePrefix}${nextGameInCycle}세트 로테이션 (${pattern.label}): ${orderStr}`;
+      startOrderToastMsg = `🔄 ${cyclePrefix}${nextGameInCycle}세트 (${pattern.label} · 승자 ${room.players[0].name}님 선): ${orderStr}`;
     }
   } else {
-    // 첫 게임 또는 인원 변동 시 무작위 추첨으로 1번(선) 및 기본 순서 배정
+    // 첫 게임 또는 2~3인 게임/인원 변동
     shuffleArray(room.players);
-    if (!sameParticipants) {
+    if (sameParticipants) {
+      room.players = rotatePlayersToWinner(room.players, room.lastWinnerSessionId);
+    } else {
       room.setScoreHistory = [];
+      room.lastWinnerSessionId = null;
     }
     if (room.players.length === 4) {
       room.rotationState = {
@@ -807,7 +819,9 @@ function startGameInRoom(room, fillWithAI = false, isPlayAgain = false) {
       room.rotationState = null;
     }
     const orderStr = room.players.map((p, i) => `${i + 1}.${p.name}`).join(' → ');
-    startOrderToastMsg = `🎲 무작위 추첨 결과 [${room.players[0].name}]님이 1번(선)으로 배정되었습니다! (${orderStr})`;
+    startOrderToastMsg = sameParticipants
+      ? `🏆 전판 승자 [${room.players[0].name}]님이 선으로 시작합니다! (${orderStr})`
+      : `🎲 무작위 추첨 결과 [${room.players[0].name}]님이 1번(선)으로 배정되었습니다! (${orderStr})`;
   }
 
   room.lastPlayerSessionIds = room.players.map((p) => p.sessionId);
@@ -1184,6 +1198,7 @@ function triggerGameOver(room, winner, subtitle, precomputed = null) {
   room.finalRoundTurnsLeft = null;
 
   const result = precomputed || computeFinalScores(room, winner.sessionId);
+  room.lastWinnerSessionId = result.winner.sessionId;
 
   if (!Array.isArray(room.setScoreHistory)) room.setScoreHistory = [];
   const setNumber = room.setScoreHistory.length + 1;
@@ -1242,12 +1257,17 @@ function triggerGameOver(room, winner, subtitle, precomputed = null) {
     const bySid = new Map(room.players.map((p) => [p.sessionId, p.name]));
     if (rotationInfo.gameInCycle < 4) {
       const nextPattern = ROTATION_PATTERNS[rotationInfo.gameInCycle];
+      const nextSids = nextPattern.indices.map((i) => room.rotationState.baseOrder[i]);
+      const winIdx = nextSids.indexOf(result.winner.sessionId);
+      const rotatedSids = winIdx > 0
+        ? [...nextSids.slice(winIdx), ...nextSids.slice(0, winIdx)]
+        : nextSids;
       nextOrderPreview = {
         isReshuffle: false,
         nextSet: rotationInfo.gameInCycle + 1,
         cycle: rotationInfo.cycle,
-        patternLabel: nextPattern.label,
-        names: nextPattern.indices.map((i) => bySid.get(room.rotationState.baseOrder[i]) || '?'),
+        patternLabel: `${nextPattern.label} · ${result.winner.name} 선`,
+        names: rotatedSids.map((sid) => bySid.get(sid) || '?'),
       };
     } else {
       nextOrderPreview = {
@@ -3056,6 +3076,7 @@ io.on('connection', (socket) => {
       setScoreHistory: [],
       rotationState: null,
       lastPlayerSessionIds: [],
+      lastWinnerSessionId: null,
     };
 
     rooms.set(code, room);
@@ -3088,6 +3109,7 @@ io.on('connection', (socket) => {
         byName.sessionId = sid;
         if (room.hostSessionId === oldSid) room.hostSessionId = sid;
         if (room.finalRoundTriggerSessionId === oldSid) room.finalRoundTriggerSessionId = sid;
+        if (room.lastWinnerSessionId === oldSid) room.lastWinnerSessionId = sid;
         if (room.rotationState && Array.isArray(room.rotationState.baseOrder)) {
           room.rotationState.baseOrder = room.rotationState.baseOrder.map((id) => (id === oldSid ? sid : id));
         }
