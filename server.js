@@ -1,5 +1,3 @@
-아래 server.js 전체 코드를 그대로 복사해 붙여넣기 하시면 됩니다.
-
 'use strict';
 
 const path = require('path');
