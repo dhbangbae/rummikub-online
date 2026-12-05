@@ -112,7 +112,6 @@
     #rackWrap { grid-area: rack; min-width: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; }
     #rightControlsAside { grid-area: controls; display: flex; flex-direction: column; align-items: center; justify-content: flex-end; gap: 8px; padding-bottom: 2px; width: 82px; }
 
-    /* ID 셀렉터가 Tailwind .hidden을 덮어쓰지 않도록 강제 숨김 */
     #rightControlsAside.hidden,
     #tableRoot.spectator-active #rightControlsAside,
     #playersBar.hidden,
@@ -493,6 +492,16 @@
           <div id="waitingPlayersList" class="space-y-2"></div>
         </div>
         <div id="hostStartControls" class="hidden space-y-2">
+          <div class="p-2.5 rounded-xl bg-blue-950/75 border border-blue-700/60 space-y-1.5">
+            <div class="text-[11px] font-extrabold text-blue-200 flex items-center justify-between">
+              <span>게임 진행 방식</span>
+              <span id="gameModeDesc" class="text-[10px] text-amber-300 font-bold">매 세트 무작위 순서</span>
+            </div>
+            <div class="grid grid-cols-2 gap-2" id="gameModeSelector">
+              <button type="button" data-mode="practice" class="mode-opt py-2 rounded-lg font-extrabold text-xs border transition bg-amber-400 border-amber-200 text-slate-950 shadow-lg">연습모드</button>
+              <button type="button" data-mode="tournament" class="mode-opt py-2 rounded-lg font-extrabold text-xs border transition bg-blue-950/80 border-blue-700 text-blue-200 hover:bg-blue-900">대회모드 (4세트)</button>
+            </div>
+          </div>
           <button id="btnStartRoom" type="button" class="w-full py-3 rounded-xl bg-gradient-to-b from-emerald-400 to-emerald-600 hover:from-emerald-300 hover:to-emerald-500 text-slate-950 font-black text-sm shadow-lg transition">현재 인원으로 시작하기</button>
           <button id="btnStartWithAI" type="button" class="w-full py-2.5 rounded-xl bg-amber-400/20 hover:bg-amber-400/30 border border-amber-400/60 text-amber-200 font-extrabold text-xs transition">🤖 빈 자리는 AI로 채우고 바로 시작</button>
         </div>
@@ -701,7 +710,7 @@
     let roomUnreadCount = 0, globalUnreadCount = 0, inGameChatLoadedCode = null, inGamePeekTimer = null, pendingConfirmHandler = null;
 
     const state = {
-      code: null, phase: 'lobby', maxPlayers: 4, rotationInfo: null, hostSessionId: null, players: [], myPlayerIndex: -1,
+      code: null, phase: 'lobby', maxPlayers: 4, gameMode: 'practice', currentSetNumber: 1, rotationInfo: null, hostSessionId: null, players: [], myPlayerIndex: -1,
       isSpectator: false, spectatorViewingIdx: 0, spectatorCount: 0, spectators: [],
       currentPlayerIndex: 0, poolCount: 106, timeLeft: TURN_SECONDS, finalRoundTurnsLeft: null, finalRoundTriggerName: null,
       board: Array.from({ length: GRID_ROWS }, () => Array(GRID_COLS).fill(null)),
@@ -884,12 +893,13 @@
         const canRejoin = !isWaiting && ((r.rejoinablePlayers || []).some((p) => p.sessionId === sessionId || p.name === myPlayerName) || (r.activePlayerSessionIds || []).includes(sessionId));
         const canJoin = isWaiting && !isFull, canSpectate = !isWaiting && !canRejoin, canEnter = canRejoin || canJoin || canSpectate;
         const specNote = r.spectatorCount > 0 ? ` · 👀 관전 ${r.spectatorCount}명` : '';
+        const modeTag = r.gameMode === 'tournament' ? '🏆 대회' : '🎲 연습';
         const row = document.createElement('div');
         row.className = 'flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl bg-slate-950/60 border border-blue-500/35';
         row.innerHTML = `
           <div class="min-w-0">
             <div class="flex items-center gap-1.5"><span class="px-1.5 py-0.5 rounded bg-amber-400/20 border border-amber-400/50 text-amber-300 font-black text-xs tracking-wider">${escapeHtml(r.code)}</span><span class="font-extrabold text-xs sm:text-sm text-white truncate">${escapeHtml(r.hostName)}님의 방</span></div>
-            <div class="text-[11px] text-blue-200/75 mt-0.5">${isWaiting ? '대기 중' : '게임 진행 중'} · ${r.playerCount} / ${r.maxPlayers}명${specNote}</div>
+            <div class="text-[11px] text-blue-200/75 mt-0.5">${modeTag} · ${isWaiting ? '대기 중' : '게임 진행 중'} · ${r.playerCount} / ${r.maxPlayers}명${specNote}</div>
           </div>
           <button type="button" data-join-code="${escapeHtml(r.code)}" ${canEnter ? '' : 'disabled'} class="px-3 py-1.5 rounded-lg text-xs font-black shrink-0 transition ${
             canRejoin ? 'bg-amber-400 hover:bg-amber-300 text-slate-950 shadow active:scale-95' : canJoin ? 'bg-emerald-400 hover:bg-emerald-300 text-slate-950 shadow active:scale-95' : canSpectate ? 'bg-sky-400 hover:bg-sky-300 text-slate-950 shadow active:scale-95' : 'bg-slate-800 text-slate-400 cursor-not-allowed'
@@ -1907,10 +1917,18 @@
       if (state.code) { roomCodeBadgeWrap.classList.remove('hidden'); roomCodeBadgeWrap.classList.add('flex'); hudRoomCode.textContent = state.code; }
       else { roomCodeBadgeWrap.classList.add('hidden'); roomCodeBadgeWrap.classList.remove('flex'); }
 
-      if (state.rotationInfo && (state.phase === 'playing' || state.phase === 'gameover')) {
-        rotationBadge.textContent = state.rotationInfo.cycle > 1
-          ? `${state.rotationInfo.cycle}회차 ${state.rotationInfo.gameInCycle}/4세트`
-          : `${state.rotationInfo.gameInCycle}/4세트`;
+      if (state.phase === 'playing' || state.phase === 'gameover') {
+        if (state.gameMode === 'tournament') {
+          if (state.rotationInfo) {
+            rotationBadge.textContent = state.rotationInfo.cycle > 1
+              ? `🏆 대회 ${state.rotationInfo.cycle}회차 ${state.rotationInfo.gameInCycle}/4세트`
+              : `🏆 대회 ${state.rotationInfo.gameInCycle}/4세트`;
+          } else {
+            rotationBadge.textContent = `🏆 대회 ${state.currentSetNumber || 1}세트`;
+          }
+        } else {
+          rotationBadge.textContent = `🎲 연습 ${state.currentSetNumber || 1}세트`;
+        }
         rotationBadge.classList.remove('hidden');
       } else {
         rotationBadge.classList.add('hidden');
@@ -2121,7 +2139,6 @@
       if (st && (st.type === 'board' || st.type === 'board-split' || st.type === 'board-group-insert' || st.type === 'board-compact')) socket.emit('game:dragPreview', { active: true, row: st.row, col: st.col, tiles: interact.selectedTiles });
       else socket.emit('game:dragPreview', { active: false });
     }
-
     // ==================== STABLE POINTER INTERACTION ====================
     function clearLifted() { if (!lifted.active) return; lifted.active = false; lifted.tiles = []; lifted.originType = null; updateControls(); syncSelectionVisuals(); }
     function releaseActiveCapture() {
@@ -2470,7 +2487,19 @@
         `;
         waitingPlayersList.appendChild(row);
       });
+
       const isHost = state.hostSessionId === sessionId;
+      const isTournament = state.gameMode === 'tournament';
+      document.querySelectorAll('.mode-opt').forEach((b) => {
+        const active = b.dataset.mode === state.gameMode;
+        b.className = active
+          ? 'mode-opt py-2 rounded-lg font-extrabold text-xs border transition bg-amber-400 border-amber-200 text-slate-950 shadow-lg'
+          : 'mode-opt py-2 rounded-lg font-extrabold text-xs border transition bg-blue-950/80 border-blue-700 text-blue-200 hover:bg-blue-900';
+      });
+      const modeDesc = document.getElementById('gameModeDesc');
+      if (modeDesc) modeDesc.textContent = isTournament ? '4세트 로테이션 · 승자 선' : '매 세트 무작위 순서';
+      guestWaitMsg.textContent = `방장이 게임을 시작할 때까지 기다려 주세요... (진행 방식: ${isTournament ? '대회모드 · 4세트' : '연습모드'})`;
+
       hostStartControls.classList.toggle('hidden', !isHost);
       guestWaitMsg.classList.toggle('hidden', isHost);
       btnCloseRoomWaiting.classList.toggle('hidden', !isHost);
@@ -2480,9 +2509,11 @@
       if (!data) return;
       const isMyWin = Boolean(data.winnerSessionId && data.winnerSessionId === sessionId);
       const trophyEl = document.getElementById('winnerTrophyIcon');
+      const isTournament = data.gameMode === 'tournament';
+      const modePrefix = isTournament ? '[대회] ' : '[연습] ';
       const setLabel = data.rotationInfo
-        ? `${data.rotationInfo.cycle > 1 ? `${data.rotationInfo.cycle}회차 ` : ''}${data.rotationInfo.gameInCycle}세트 `
-        : (data.setCount > 1 ? `${data.setCount}세트 ` : '');
+        ? `${modePrefix}${data.rotationInfo.cycle > 1 ? `${data.rotationInfo.cycle}회차 ` : ''}${data.rotationInfo.gameInCycle}세트 `
+        : `${modePrefix}${data.setCount ? `${data.setCount}세트 ` : ''}`;
 
       if (isMyWin) {
         victoryBannerWrap.classList.remove('hidden');
@@ -2609,7 +2640,7 @@
       detailBox.className = 'rounded-xl bg-blue-950/65 border border-blue-700/50 px-3 py-2 space-y-1 text-[11px]';
       const detailTitle = document.createElement('div');
       detailTitle.className = 'font-extrabold text-blue-200/90 flex items-center justify-between';
-      detailTitle.innerHTML = `<span>📋 이번 ${data.setCount || 1}세트 상세</span>${
+      detailTitle.innerHTML = `<span>📋 ${isTournament ? '대회모드' : '연습모드'} · ${data.setCount || 1}세트 상세</span>${
         data.rotationInfo ? `<span class="text-sky-300 font-bold">진행 순서: ${escapeHtml(data.rotationInfo.patternLabel)}</span>` : ''
       }`;
       detailBox.appendChild(detailTitle);
@@ -2626,15 +2657,17 @@
       });
       scoreTable.appendChild(detailBox);
 
-      // 3. 다음 세트 로테이션 순서 안내
+      // 3. 다음 세트 진행 방식 안내
       if (data.nextOrderPreview) {
         const nextBox = document.createElement('div');
         nextBox.className = 'rounded-xl bg-sky-950/65 border border-sky-400/45 px-3 py-2 text-[11px] font-bold text-sky-100 text-center';
-        if (data.nextOrderPreview.isReshuffle) {
-          nextBox.textContent = `🎲 4세트 완료! 다음 ${data.nextOrderPreview.cycle}회차 1세트는 순서를 다시 추첨해 새로 집계합니다.`;
+        if (data.nextOrderPreview.isPractice) {
+          nextBox.textContent = `🎲 [연습모드] 다음 ${data.nextOrderPreview.nextSet}세트도 매 판 무작위로 순서를 정합니다.`;
+        } else if (data.nextOrderPreview.isReshuffle) {
+          nextBox.textContent = `🎲 [대회모드] 4세트 완료! 다음 ${data.nextOrderPreview.cycle}회차 1세트는 기본 순서를 다시 추첨해 새로 집계합니다.`;
         } else {
           const orderText = data.nextOrderPreview.names.map((n, idx) => `${idx + 1}.${n}`).join(' → ');
-          nextBox.textContent = `🔄 다음 ${data.nextOrderPreview.nextSet}세트 순서 (${data.nextOrderPreview.patternLabel}): ${orderText}`;
+          nextBox.textContent = `🔄 [대회모드] 다음 ${data.nextOrderPreview.nextSet}세트 순서 (${data.nextOrderPreview.patternLabel}): ${orderText}`;
         }
         scoreTable.appendChild(nextBox);
       }
@@ -2688,6 +2721,8 @@
       }
 
       state.code = payload.code; state.phase = payload.phase; state.maxPlayers = payload.maxPlayers;
+      state.gameMode = payload.gameMode || 'practice';
+      state.currentSetNumber = payload.currentSetNumber || 1;
       state.rotationInfo = payload.rotationInfo || null;
       state.hostSessionId = payload.hostSessionId; state.players = payload.players || [];
       state.myPlayerIndex = payload.myPlayerIndex; state.isSpectator = Boolean(payload.isSpectator);
@@ -2867,13 +2902,25 @@
       document.body.removeChild(ta);
     });
 
+    document.querySelectorAll('.mode-opt').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        if (!socket) return;
+        const nextMode = btn.dataset.mode === 'tournament' ? 'tournament' : 'practice';
+        state.gameMode = nextMode;
+        renderWaitingRoom();
+        socket.emit('room:setMode', { gameMode: nextMode }, (res) => {
+          if (res && res.error) showToast(res.error, 'error');
+        });
+      });
+    });
+
     document.getElementById('btnStartRoom').addEventListener('click', () => {
       if (!socket) return; ensureAudio();
-      socket.emit('room:start', { fillWithAI: false }, (res) => { if (res && res.error) showToast(res.error, 'error'); });
+      socket.emit('room:start', { fillWithAI: false, gameMode: state.gameMode }, (res) => { if (res && res.error) showToast(res.error, 'error'); });
     });
     document.getElementById('btnStartWithAI').addEventListener('click', () => {
       if (!socket) return; ensureAudio();
-      socket.emit('room:start', { fillWithAI: true }, (res) => { if (res && res.error) showToast(res.error, 'error'); });
+      socket.emit('room:start', { fillWithAI: true, gameMode: state.gameMode }, (res) => { if (res && res.error) showToast(res.error, 'error'); });
     });
 
     function leaveToLobby(emitLeave = true) {
@@ -2881,7 +2928,7 @@
       stopVictoryEffects(); pendingServerState = null; resyncInFlight = false; endTurnInFlight = false;
       forceResetInteraction(); clearLifted();
       inGameChatLoadedCode = null; inGameChatUserMinimized = false; roomChatHistory = []; roomUnreadCount = 0; globalUnreadCount = 0;
-      state.code = null; state.phase = 'lobby'; state.rotationInfo = null;
+      state.code = null; state.phase = 'lobby'; state.gameMode = 'practice'; state.currentSetNumber = 1; state.rotationInfo = null;
       state.isSpectator = false; state.spectatorViewingIdx = 0; state.spectatorCount = 0; state.spectators = [];
       state.prevRecentAITileIds = new Set(); state.newlyHighlightedAIIds = new Set();
       state.peakViewCols = 0; state.peakViewRows = 0; state.lockedMaxCellW = Infinity; state.lastLayoutAvailW = 0;
