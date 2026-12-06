@@ -1486,9 +1486,9 @@ function placeConcreteSetsPreservingBoard(boardGroups, concreteSets) {
     used: false,
   }));
 
-  const tier1Exact = [];    // ID 구성이 완전히 동일한 기존 그룹 (제자리 고정)
-  const tier2Anchored = []; // 기존 그룹에서 확장/축소/교체/분할된 그룹 (원래 위치 최대한 유지)
-  const tier3New = [];      // 완전히 새로 만들어진 세트 (빈 공간에 배치)
+  const tier1Exact = [];
+  const tier2Anchored = [];
+  const tier3New = [];
 
   for (const cs of concreteSets) {
     const csIdSet = new Set(cs.map((t) => t.id));
@@ -1520,7 +1520,6 @@ function placeConcreteSetsPreservingBoard(boardGroups, concreteSets) {
       bestMatch.used = true;
       tier2Anchored.push({ tiles: cs, orig: bestMatch, isSplitSecondHalf: false });
     } else {
-      // 6장 런이 [1,2,3] + [4,5,6]으로 쪼개진 경우 두 번째 조각도 같은 줄 바로 옆에 배치 시도
       let splitMatch = null;
       let splitOverlap = 0;
       for (const oe of origEntries) {
@@ -1867,15 +1866,16 @@ function wouldOpponentDirectlyStealNewJoker(room, ai, nextBoard) {
   return false;
 }
 
+// 메이드된 패(3장+) 및 메이드 예정 패(2장 인접/페어) 보존 가중치 강화
 function calcRackKeepSynergy(remOpt, allowJokerDump = false) {
   let score = 0;
   for (let c = 0; c < 4; c++) {
     const base = c * 13;
     for (let n = 0; n < 13; n++) {
       if (remOpt[base + n] === 0) continue;
-      if (n + 1 < 13 && remOpt[base + n + 1] > 0) score += 10;
-      if (n + 2 < 13 && remOpt[base + n + 2] > 0) score += 5;
-      if (n + 2 < 13 && remOpt[base + n + 1] > 0 && remOpt[base + n + 2] > 0) score += 28;
+      if (n + 1 < 13 && remOpt[base + n + 1] > 0) score += 24;
+      if (n + 2 < 13 && remOpt[base + n + 2] > 0) score += 12;
+      if (n + 2 < 13 && remOpt[base + n + 1] > 0 && remOpt[base + n + 2] > 0) score += 60;
     }
   }
   for (let n = 0; n < 13; n++) {
@@ -1883,10 +1883,10 @@ function calcRackKeepSynergy(remOpt, allowJokerDump = false) {
     for (let c = 0; c < 4; c++) {
       if (remOpt[c * 13 + n] > 0) distinctColors++;
     }
-    if (distinctColors === 2) score += 8;
-    else if (distinctColors >= 3) score += 36;
+    if (distinctColors === 2) score += 22;
+    else if (distinctColors >= 3) score += 65;
   }
-  score += remOpt[JOKER_TYPE] * (allowJokerDump ? -300 : 260);
+  score += remOpt[JOKER_TYPE] * (allowJokerDump ? -300 : 280);
   return score;
 }
 
@@ -3438,7 +3438,6 @@ function buildAnimatedMoveSteps(startBoard, targetBoard, usedRackIds) {
 
   const remainingGroups = targetGroups.filter((tg) => !isGroupComplete(tg));
 
-  // 한 세트(런/그룹)씩 사람이 조합하는 순서대로 완성해 나감
   while (remainingGroups.length > 0) {
     const unfinishedCellsByGroup = new Map();
     for (const g of remainingGroups) {
@@ -3484,10 +3483,6 @@ function buildAnimatedMoveSteps(startBoard, targetBoard, usedRackIds) {
       }
 
       const isPureRack = tg.tiles.every((t) => usedRackIds.has(t.id));
-      // 우선순위:
-      // 1) 방해 타일이 없으면서(blockers === 0) 다른 미완성 세트의 자리를 비워주는(freesOthers > 0) 조합 먼저 완성
-      // 2) 방해 타일이 없는 기존 세트 확장/조합 -> 순수 손패 세트 순
-      // 3) 방해 타일이 적은 세트
       let priority = blockers * 1000 - freesOthers * 220 + (isPureRack ? 45 : 0) + moveCount * 2;
       if (priority < bestPriority) {
         bestPriority = priority;
@@ -3503,7 +3498,6 @@ function buildAnimatedMoveSteps(startBoard, targetBoard, usedRackIds) {
     for (let i = 0; i < tg.tiles.length; i++) tgCells.add(`${tg.row},${tg.startCol + i}`);
     const startActionLen = actions.length;
 
-    // 1. 이 세트 자리에 끼어 있는 다른 세트의 타일(blocker)만 먼저 치움
     for (let i = 0; i < tg.tiles.length; i++) {
       const r = tg.row;
       const c = tg.startCol + i;
@@ -3519,7 +3513,6 @@ function buildAnimatedMoveSteps(startBoard, targetBoard, usedRackIds) {
       }
     }
 
-    // 2. 같은 줄 오른쪽 밀기라면 오른쪽부터, 그 외에는 왼쪽부터 순서대로 타일을 끼워 한 세트 완성
     let shiftRightCount = 0;
     let shiftLeftCount = 0;
     for (let i = 0; i < tg.tiles.length; i++) {
@@ -3565,7 +3558,6 @@ function buildAnimatedMoveSteps(startBoard, targetBoard, usedRackIds) {
     }
   }
 
-  // 안전망: 혹시 남은 미세 오차가 있으면 최종 정리
   for (const [id, tgt] of targetPosById.entries()) {
     const cell = simBoard[tgt.r][tgt.c];
     if (cell && cell.id === id) continue;
@@ -3673,7 +3665,6 @@ function analyzeOpponentsThreat(room, ai) {
   }
 
   const isFinalRound = room.finalRoundTurnsLeft !== null;
-  const isPoolNearlyEmpty = room.pool.length <= 4;
   return {
     minOpponentTiles,
     minOppLeftAfterPlay,
@@ -3683,8 +3674,26 @@ function analyzeOpponentsThreat(room, ai) {
     poolCount: room.pool.length,
     isFinalRound,
     isLastTurnOfGame: room.finalRoundTurnsLeft === 1,
-    isCriticalEmergency: someoneCanWinNextTurn || isFinalRound || isPoolNearlyEmpty,
+    // 더미가 조금 남았다는 이유만으로 미리 패를 쏟아내지 않음! (실제 상대 즉시 우승 또는 파이널 라운드만 위기 판정)
+    isCriticalEmergency: someoneCanWinNextTurn || isFinalRound,
   };
+}
+
+function wouldBoardGiftWinToOpponent(room, ai, nextBoard) {
+  const curGroups = getBoardGroups(room.board);
+  const nextGroups = getBoardGroups(nextBoard);
+  for (const p of room.players) {
+    if (p.sessionId === ai.sessionId) continue;
+    if (!p.hasMelded) continue;
+    const oppRack = getRackTiles(p);
+    if (oppRack.length > 14) continue;
+    const nextExactWin = solveExactWinRecombination(nextGroups, oppRack, true, 14);
+    if (nextExactWin) {
+      const curExactWin = solveExactWinRecombination(curGroups, oppRack, true, 12);
+      if (!curExactWin) return true;
+    }
+  }
+  return false;
 }
 
 function wouldBoardHelpOpponent(room, ai, nextBoard, curExtractable) {
@@ -3716,6 +3725,48 @@ function wouldBoardHelpOpponent(room, ai, nextBoard, curExtractable) {
   return false;
 }
 
+// 메이드된 패 / 메이드될 2장 페어를 절대 깨지 않는 '고립 사석 1장'만 찾아 턴을 버는 수
+function findSafeSingleTileBuyTurnMove(room, ai, boardGroups, rackTiles, curExtractable, oppExposure) {
+  if (!boardGroups || boardGroups.length === 0 || !rackTiles || rackTiles.length === 0) return null;
+
+  const baseOpt = new Int8Array(53);
+  for (const t of rackTiles) baseOpt[tileToType(t)]++;
+  const baseSynergy = calcRackKeepSynergy(baseOpt, false);
+
+  let bestMove = null;
+  let bestScore = -Infinity;
+
+  for (const t of rackTiles) {
+    if (t.isJoker) continue;
+    const tp = tileToType(t);
+    const afterOpt = new Int8Array(baseOpt);
+    afterOpt[tp]--;
+    const synergyLoss = baseSynergy - calcRackKeepSynergy(afterOpt, false);
+    // 메이드된 세트나 2장 인접/페어(메이드 예정 패)를 깨는 타일은 절대 버리지 않음!
+    if (synergyLoss > 15) continue;
+
+    const singleMove = solveFastBaseline(boardGroups, [t], false, {
+      allowPureRackSets: false,
+      maxUseCount: 1,
+      maxPureSets: 0,
+      allowJokerDump: false,
+      allowFreeJokerDump: false,
+      oppExposure,
+    });
+    if (!singleMove || singleMove.usedCount !== 1) continue;
+    if (countExtractableBoardJokers(singleMove.nextBoard, 18) > curExtractable) continue;
+    if (wouldBoardHelpOpponent(room, ai, singleMove.nextBoard, curExtractable)) continue;
+
+    const score = t.num * 10 - synergyLoss * 8 - (oppExposure ? oppExposure[tp] * 3 : 0);
+    if (score > bestScore) {
+      bestScore = score;
+      bestMove = singleMove;
+    }
+  }
+
+  return bestMove;
+}
+
 function calcRemainingPenaltyForMove(rackTiles, usedRackIds) {
   let sum = 0;
   for (const t of rackTiles) {
@@ -3745,14 +3796,14 @@ function executeAITurn(room) {
 
     if (!chosenMeld) {
       const meld = solveInitialMeldInternal(rackTiles, false, 65, {
-        minimizeTiles: !threat.isCriticalEmergency,
-        allowJokerDump: threat.isCriticalEmergency,
+        minimizeTiles: !threat.isLastTurnOfGame,
+        allowJokerDump: threat.isFinalRound,
         allowFreeJokerDump: threat.isLastTurnOfGame,
         oppExposure,
       });
       const meldWithJoker = (threat.isCriticalEmergency && hasRackJoker)
         ? solveInitialMeldInternal(rackTiles, true, 65, {
-            minimizeTiles: false,
+            minimizeTiles: !threat.isLastTurnOfGame,
             allowJokerDump: true,
             allowFreeJokerDump: threat.isLastTurnOfGame,
             oppExposure,
@@ -3811,9 +3862,10 @@ function executeAITurn(room) {
   } else {
     const boardGroups = getBoardGroups(room.board);
 
-    let winMove = solveExactWinRecombination(boardGroups, rackTiles, false, 50);
+    // 1. 전 보드 MRV Exact-Cover 한방 승리 탐색 (최우선!)
+    let winMove = solveExactWinRecombination(boardGroups, rackTiles, false, 55);
     if (!winMove && hasRackJoker) {
-      winMove = solveExactWinRecombination(boardGroups, rackTiles, true, 70);
+      winMove = solveExactWinRecombination(boardGroups, rackTiles, true, 75);
     }
     if (!winMove) {
       const fastWin = solveFastBaseline(boardGroups, rackTiles, hasRackJoker, {
@@ -3825,45 +3877,78 @@ function executeAITurn(room) {
 
     let finalPlay = null;
     if (winMove && winMove.isWin) {
+      // 한방 승리 가능 시 100% 즉시 전부 내려놓고 우승!
       finalPlay = winMove;
-    } else if (threat.isCriticalEmergency) {
-      const maxPureInCrisis = threat.isFinalRound ? Infinity : 1;
+    } else if (threat.isLastTurnOfGame) {
+      // 2. 게임의 진짜 마지막 턴(뒤에 아무도 차례가 없음): 점수 정산 승리를 위해 조커 포함 최대치 정리
       const candNoJoker = solveRecombinationPro(boardGroups, rackTiles, false, {
-        maxPureSets: maxPureInCrisis,
+        maxPureSets: Infinity,
         allowJokerDump: true,
-        allowFreeJokerDump: threat.isLastTurnOfGame,
+        allowFreeJokerDump: true,
+        oppExposure,
+      });
+      const candWithJoker = hasRackJoker
+        ? solveRecombinationPro(boardGroups, rackTiles, true, {
+            maxPureSets: Infinity,
+            allowJokerDump: true,
+            allowFreeJokerDump: true,
+            oppExposure,
+          })
+        : null;
+      if (candNoJoker && candWithJoker) {
+        finalPlay = calcRemainingPenaltyForMove(rackTiles, candWithJoker.usedRackIds) < calcRemainingPenaltyForMove(rackTiles, candNoJoker.usedRackIds)
+          ? candWithJoker
+          : candNoJoker;
+      } else {
+        finalPlay = candWithJoker || candNoJoker;
+      }
+    } else if (threat.isFinalRound || threat.someoneCanWinNextTurn) {
+      // 3. 파이널 라운드(뒤 차례 상대 존재) 또는 상대 다음 턴 우승 확실 시:
+      //    메이드 세트는 최대 1개만 쓰면서, 상대에게 우승이나 조커를 넘겨주지 않는 선에서 고점/잠금조커 정리
+      const candNoJoker = solveRecombinationPro(boardGroups, rackTiles, false, {
+        maxPureSets: 1,
+        maxUseCount: threat.isFinalRound ? Infinity : 3,
+        allowJokerDump: true,
+        allowFreeJokerDump: false,
         curExtractableJokers: curExtractable,
         oppExposure,
       });
       const candWithJoker = hasRackJoker
         ? solveRecombinationPro(boardGroups, rackTiles, true, {
-            maxPureSets: maxPureInCrisis,
+            maxPureSets: 1,
+            maxUseCount: threat.isFinalRound ? Infinity : 3,
             allowJokerDump: true,
-            allowFreeJokerDump: threat.isLastTurnOfGame,
+            allowFreeJokerDump: false,
             curExtractableJokers: curExtractable,
             oppExposure,
           })
         : null;
 
-      const isMoveJokerSafe = (m) => {
+      const isSafeDefense = (m) => {
         if (!m) return false;
-        if (m.isWin || threat.isLastTurnOfGame) return true;
+        if (m.isWin) return true;
         if (countExtractableBoardJokers(m.nextBoard, 22) > curExtractable) return false;
         if (wouldOpponentDirectlyStealNewJoker(room, ai, m.nextBoard)) return false;
+        if (!threat.someoneCanWinNextTurn && wouldBoardGiftWinToOpponent(room, ai, m.nextBoard)) return false;
         return true;
       };
 
-      const validNoJoker = isMoveJokerSafe(candNoJoker) ? candNoJoker : null;
-      const validWithJoker = isMoveJokerSafe(candWithJoker) ? candWithJoker : null;
+      const validNoJoker = isSafeDefense(candNoJoker) ? candNoJoker : null;
+      const validWithJoker = isSafeDefense(candWithJoker) ? candWithJoker : null;
 
       if (validNoJoker && validWithJoker) {
-        const penNo = calcRemainingPenaltyForMove(rackTiles, validNoJoker.usedRackIds);
-        const penWith = calcRemainingPenaltyForMove(rackTiles, validWithJoker.usedRackIds);
-        finalPlay = penWith < penNo ? validWithJoker : validNoJoker;
+        finalPlay = calcRemainingPenaltyForMove(rackTiles, validWithJoker.usedRackIds) < calcRemainingPenaltyForMove(rackTiles, validNoJoker.usedRackIds)
+          ? validWithJoker
+          : validNoJoker;
       } else {
         finalPlay = validWithJoker || validNoJoker;
       }
+    } else if (threat.poolCount > 0 && threat.poolCount <= 6) {
+      // 4. 더미에 카드가 얼마 안 남았을 때(1~6장): 메이드/메이드 예정 패는 절대 풀지 않고,
+      //    고립 사석 딱 1장만 붙여서 턴을 벌고 카드를 아껴 한방 승리를 노림!
+      finalPlay = findSafeSingleTileBuyTurnMove(room, ai, boardGroups, rackTiles, curExtractable, oppExposure);
     } else if (threat.someoneNearWin) {
+      // 5. 상대가 1~2장 남기고 끝내기 직전일 때 본인도 1장 이하로 줄여 압박 가능한 경우에만 소량 투하
       const nearMove = solveRecombinationPro(boardGroups, rackTiles, false, {
         maxPureSets: 1,
         maxUseCount: 3,
@@ -3879,17 +3964,12 @@ function executeAITurn(room) {
         finalPlay = nearMove;
       }
     } else if (Math.random() < 0.05) {
-      let leakMove = solveRecombinationPro(boardGroups, rackTiles, false, {
-        maxPureSets: 0,
-        maxUseCount: 2,
-        allowFreeJokerDump: false,
-        curExtractableJokers: curExtractable,
-        oppExposure,
-      });
+      // 6. 평상시에는 95% 킵, 5% 확률로만 고립 사석 1장(없으면 최대 2장) 소량 흘리기
+      let leakMove = findSafeSingleTileBuyTurnMove(room, ai, boardGroups, rackTiles, curExtractable, oppExposure);
       if (!leakMove) {
         leakMove = solveRecombinationPro(boardGroups, rackTiles, false, {
-          maxPureSets: 1,
-          maxUseCount: 3,
+          maxPureSets: 0,
+          maxUseCount: 2,
           allowFreeJokerDump: false,
           curExtractableJokers: curExtractable,
           oppExposure,
