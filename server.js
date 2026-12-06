@@ -1442,6 +1442,38 @@ function packGroupsCleanlyOnBoard(groupsTilesList) {
   return board;
 }
 
+function alignGroupTilesToOrig(tiles, orig) {
+  const origPosById = new Map();
+  orig.tiles.forEach((t, idx) => origPosById.set(t.id, idx));
+
+  const kept = tiles.filter((t) => origPosById.has(t.id));
+  const added = tiles.filter((t) => !origPosById.has(t.id));
+  if (kept.length === 0) return { aligned: tiles, targetCol: orig.startCol };
+
+  kept.sort((a, b) => origPosById.get(a.id) - origPosById.get(b.id));
+
+  if (tiles.length === orig.tiles.length && added.length > 0) {
+    const aligned = [];
+    const addedCopy = [...added];
+    const keptIdSet = new Set(kept.map((t) => t.id));
+    for (let i = 0; i < orig.tiles.length; i++) {
+      if (keptIdSet.has(orig.tiles[i].id)) {
+        aligned.push(orig.tiles[i]);
+      } else if (addedCopy.length > 0) {
+        aligned.push(addedCopy.shift());
+      }
+    }
+    while (addedCopy.length > 0) aligned.push(addedCopy.shift());
+    if (aligned.length === tiles.length) {
+      return { aligned, targetCol: orig.startCol };
+    }
+  }
+
+  const firstOrigIdx = origPosById.get(kept[0].id);
+  const aligned = [...kept, ...added];
+  return { aligned, targetCol: orig.startCol + firstOrigIdx };
+}
+
 function placeConcreteSetsPreservingBoard(boardGroups, concreteSets) {
   const newBoard = createEmptyBoard();
 
@@ -1454,9 +1486,9 @@ function placeConcreteSetsPreservingBoard(boardGroups, concreteSets) {
     used: false,
   }));
 
-  const tier1Exact = [];
-  const tier2Extended = [];
-  const tier3New = [];
+  const tier1Exact = [];    // ID 구성이 완전히 동일한 기존 그룹 (제자리 고정)
+  const tier2Anchored = []; // 기존 그룹에서 확장/축소/교체/분할된 그룹 (원래 위치 최대한 유지)
+  const tier3New = [];      // 완전히 새로 만들어진 세트 (빈 공간에 배치)
 
   for (const cs of concreteSets) {
     const csIdSet = new Set(cs.map((t) => t.id));
@@ -1478,8 +1510,7 @@ function placeConcreteSetsPreservingBoard(boardGroups, concreteSets) {
       for (const t of oe.tiles) {
         if (csIdSet.has(t.id)) overlap++;
       }
-      const minRequired = oe.tiles.some((t) => t.isJoker) ? oe.tiles.length - 1 : oe.tiles.length;
-      if (overlap >= minRequired && overlap > bestOverlap) {
+      if (overlap >= 2 && overlap > bestOverlap) {
         bestOverlap = overlap;
         bestMatch = oe;
       }
@@ -1487,9 +1518,27 @@ function placeConcreteSetsPreservingBoard(boardGroups, concreteSets) {
 
     if (bestMatch) {
       bestMatch.used = true;
-      tier2Extended.push({ tiles: cs, orig: bestMatch });
+      tier2Anchored.push({ tiles: cs, orig: bestMatch, isSplitSecondHalf: false });
     } else {
-      tier3New.push(cs);
+      // 6장 런이 [1,2,3] + [4,5,6]으로 쪼개진 경우 두 번째 조각도 같은 줄 바로 옆에 배치 시도
+      let splitMatch = null;
+      let splitOverlap = 0;
+      for (const oe of origEntries) {
+        if (!oe.used) continue;
+        let overlap = 0;
+        for (const t of oe.tiles) {
+          if (csIdSet.has(t.id)) overlap++;
+        }
+        if (overlap >= 2 && overlap > splitOverlap) {
+          splitOverlap = overlap;
+          splitMatch = oe;
+        }
+      }
+      if (splitMatch) {
+        tier2Anchored.push({ tiles: cs, orig: splitMatch, isSplitSecondHalf: true });
+      } else {
+        tier3New.push(cs);
+      }
     }
   }
 
@@ -1503,8 +1552,9 @@ function placeConcreteSetsPreservingBoard(boardGroups, concreteSets) {
     }
   }
 
-  for (const item of tier2Extended) {
-    const { tiles, orig } = item;
+  for (const item of tier2Anchored) {
+    let { tiles } = item;
+    const { orig } = item;
     const csIdSet = new Set(tiles.map((t) => t.id));
     let targetCol = orig.startCol;
 
@@ -1517,20 +1567,24 @@ function placeConcreteSetsPreservingBoard(boardGroups, concreteSets) {
           targetCol = orig.startCol + firstOrigIdx - csIdx;
         }
       }
+    } else if (check.type === 'group') {
+      const res = alignGroupTilesToOrig(tiles, orig);
+      tiles = res.aligned;
+      targetCol = res.targetCol;
     }
 
-    if (isAreaFreeWithGap(newBoard, orig.row, targetCol, tiles.length)) {
-      for (let i = 0; i < tiles.length; i++) {
-        newBoard[orig.row][targetCol + i] = tiles[i];
+    const candidateCols = [targetCol, targetCol + 1, targetCol - 1, orig.startCol];
+    let placed = false;
+    for (const c of candidateCols) {
+      if (isAreaFreeWithGap(newBoard, orig.row, c, tiles.length)) {
+        for (let i = 0; i < tiles.length; i++) {
+          newBoard[orig.row][c + i] = tiles[i];
+        }
+        placed = true;
+        break;
       }
-    } else if (
-      targetCol !== orig.startCol &&
-      isAreaFreeWithGap(newBoard, orig.row, orig.startCol, tiles.length)
-    ) {
-      for (let i = 0; i < tiles.length; i++) {
-        newBoard[orig.row][orig.startCol + i] = tiles[i];
-      }
-    } else {
+    }
+    if (!placed) {
       tier3New.push(tiles);
     }
   }
@@ -1629,8 +1683,6 @@ function countBoardJokers(board) {
   return cnt;
 }
 
-// 조커가 들어있는 세트에서 그 조커를 직접 빼낼 수 있는 타일 타입들 계산
-// (예: [4, 5, 조커]는 6뿐만 아니라 3을 붙여도 [3, 4, 5]가 되어 조커가 빠짐!)
 function getDirectJokerReplacementTypes(tiles) {
   const check = validateSet(tiles);
   if (!check.valid) return [];
@@ -1667,7 +1719,6 @@ function getDirectJokerReplacementTypes(tiles) {
   return [];
 }
 
-// 바닥에 깔린 패들만 조합해서(손패 0장) 조커를 몇 개까지 빼낼 수 있는지 MRV Exact-Cover로 정확히 계산!
 function countExtractableBoardJokers(board, timeBudgetMs = 24) {
   const groups = getBoardGroups(board);
   const jokerGroupIndices = [];
@@ -1684,7 +1735,6 @@ function countExtractableBoardJokers(board, timeBudgetMs = 24) {
   }
   if (totalJokers === 0) return 0;
 
-  // 조커 그룹과 연결된(같은 숫자 또는 같은 색 ±2) 모든 바닥 그룹 컴포넌트 수집
   const activeIndices = new Set(jokerGroupIndices);
   const reachedNums = new Set();
   const reachedByColor = Array.from({ length: 4 }, () => new Set());
@@ -1795,7 +1845,6 @@ function countExtractableBoardJokers(board, timeBudgetMs = 24) {
   return 1;
 }
 
-// 내가 조커를 새로 보드에 올렸을 때, 이미 등록한 상대가 자기 손패로 바로 그 조커를 훔쳐갈 수 있는지 검사
 function wouldOpponentDirectlyStealNewJoker(room, ai, nextBoard) {
   if (countBoardJokers(nextBoard) <= countBoardJokers(room.board)) return false;
   const nextGroups = getBoardGroups(nextBoard);
@@ -1864,7 +1913,6 @@ function buildOpponentExposureMap(room, ai) {
     }
   }
 
-  // 바닥에 이미 조커가 깔려 있으면, 그 조커를 빼낼 수 있는 대체 타일/인접 타일에는 초대형 감점 부여
   const boardGroups = getBoardGroups(room.board);
   for (const g of boardGroups) {
     if (!g.tiles.some((t) => t.isJoker)) continue;
@@ -3308,7 +3356,6 @@ function solveRecombinationPro(boardGroups, rackTiles, allowRackJoker, options =
 
   if (candidates.length === 0) return null;
 
-  // 승리 턴/마지막 턴이 아니면 바닥 패 조합으로 조커를 뺄 수 있게 만드는 후보는 사전 탈락
   const maxAllowedExtractable = typeof options.curExtractableJokers === 'number' ? options.curExtractableJokers : Infinity;
   const filtered = options.allowFreeJokerDump
     ? candidates
@@ -3319,6 +3366,7 @@ function solveRecombinationPro(boardGroups, rackTiles, allowRackJoker, options =
   return filtered[0];
 }
 
+// ==================== HUMAN-LIKE SET-BY-SET ANIMATION ENGINE ====================
 function buildAnimatedMoveSteps(startBoard, targetBoard, usedRackIds) {
   const simBoard = cloneBoard(startBoard);
   const actions = [];
@@ -3331,62 +3379,205 @@ function buildAnimatedMoveSteps(startBoard, targetBoard, usedRackIds) {
     }
   }
 
-  const targetBoardPosById = new Map();
-  const rackPlacements = [];
-  for (let r = 0; r < GRID_ROWS; r++) {
-    for (let c = 0; c < GRID_COLS; c++) {
-      const t = targetBoard[r][c];
-      if (!t) continue;
-      if (usedRackIds.has(t.id)) {
-        rackPlacements.push({ r, c, tile: t });
-      } else {
-        targetBoardPosById.set(t.id, { r, c, tile: t });
-      }
+  const targetPosById = new Map();
+  const targetGroups = getBoardGroups(targetBoard);
+  for (const tg of targetGroups) {
+    for (let i = 0; i < tg.tiles.length; i++) {
+      targetPosById.set(tg.tiles[i].id, { r: tg.row, c: tg.startCol + i, tile: tg.tiles[i], group: tg });
     }
   }
 
-  const maxSafety = Math.max(10, targetBoardPosById.size * 3);
-  for (let iter = 0; iter < maxSafety; iter++) {
-    const misplaced = [];
-    for (const [id, cur] of curPosById.entries()) {
-      const tgt = targetBoardPosById.get(id);
-      if (tgt && (cur.r !== tgt.r || cur.c !== tgt.c)) {
-        misplaced.push({ id, cur, tgt });
+  function findCleanParkingCell(avoidRow, avoidCellsSet) {
+    let best = null;
+    let bestScore = Infinity;
+    for (let r = 0; r < GRID_ROWS; r++) {
+      for (let c = 0; c < GRID_COLS; c++) {
+        if (simBoard[r][c]) continue;
+        if (avoidCellsSet.has(`${r},${c}`)) continue;
+        const sameRowPen = r === avoidRow ? 30 : 0;
+        const edgePref = Math.min(r, GRID_ROWS - 1 - r) * 2;
+        const score = sameRowPen + edgePref + Math.abs(c - Math.floor(GRID_COLS / 2)) * 0.2;
+        if (score < bestScore) {
+          bestScore = score;
+          best = { r, c };
+        }
       }
     }
-    if (misplaced.length === 0) break;
+    if (best) return best;
+    for (let r = 0; r < GRID_ROWS; r++) {
+      for (let c = 0; c < GRID_COLS; c++) {
+        if (!simBoard[r][c]) return { r, c };
+      }
+    }
+    return null;
+  }
 
-    const freeMove = misplaced.find((m) => !simBoard[m.tgt.r][m.tgt.c]);
-    if (freeMove) {
-      const { id, cur, tgt } = freeMove;
-      simBoard[cur.r][cur.c] = null;
-      simBoard[tgt.r][tgt.c] = cur.tile;
-      curPosById.set(id, { r: tgt.r, c: tgt.c, tile: cur.tile });
-      actions.push({ type: 'moveBoard', tile: cur.tile, fromR: cur.r, fromC: cur.c, toR: tgt.r, toC: tgt.c });
-    } else {
-      let emptyR = -1;
-      let emptyC = -1;
-      for (let r = 0; r < GRID_ROWS && emptyR === -1; r++) {
-        for (let c = 0; c < GRID_COLS; c++) {
-          if (!simBoard[r][c]) {
-            emptyR = r;
-            emptyC = c;
-            break;
+  function doMoveBoardTile(tile, toR, toC) {
+    const cur = curPosById.get(tile.id);
+    if (!cur || (cur.r === toR && cur.c === toC)) return false;
+    simBoard[cur.r][cur.c] = null;
+    simBoard[toR][toC] = cur.tile;
+    curPosById.set(tile.id, { r: toR, c: toC, tile: cur.tile });
+    actions.push({ type: 'moveBoard', tile: cur.tile, fromR: cur.r, fromC: cur.c, toR, toC });
+    return true;
+  }
+
+  function doPlaceRackTile(tile, toR, toC) {
+    simBoard[toR][toC] = tile;
+    curPosById.set(tile.id, { r: toR, c: toC, tile });
+    actions.push({ type: 'placeRack', tile, toR, toC });
+  }
+
+  function isGroupComplete(tg) {
+    for (let i = 0; i < tg.tiles.length; i++) {
+      const cell = simBoard[tg.row][tg.startCol + i];
+      if (!cell || cell.id !== tg.tiles[i].id) return false;
+    }
+    return true;
+  }
+
+  const remainingGroups = targetGroups.filter((tg) => !isGroupComplete(tg));
+
+  // 한 세트(런/그룹)씩 사람이 조합하는 순서대로 완성해 나감
+  while (remainingGroups.length > 0) {
+    const unfinishedCellsByGroup = new Map();
+    for (const g of remainingGroups) {
+      const set = new Set();
+      for (let i = 0; i < g.tiles.length; i++) set.add(`${g.row},${g.startCol + i}`);
+      unfinishedCellsByGroup.set(g, set);
+    }
+
+    let bestIdx = 0;
+    let bestPriority = Infinity;
+
+    for (let idx = 0; idx < remainingGroups.length; idx++) {
+      const tg = remainingGroups[idx];
+      const tgTileIds = new Set(tg.tiles.map((t) => t.id));
+      let blockers = 0;
+      for (let i = 0; i < tg.tiles.length; i++) {
+        const occ = simBoard[tg.row][tg.startCol + i];
+        if (occ && !tgTileIds.has(occ.id)) blockers++;
+      }
+
+      let freesOthers = 0;
+      let moveCount = 0;
+      for (let i = 0; i < tg.tiles.length; i++) {
+        const t = tg.tiles[i];
+        const destR = tg.row;
+        const destC = tg.startCol + i;
+        if (usedRackIds.has(t.id)) {
+          moveCount++;
+        } else {
+          const cur = curPosById.get(t.id);
+          if (cur && (cur.r !== destR || cur.c !== destC)) {
+            moveCount++;
+            const curKey = `${cur.r},${cur.c}`;
+            for (const other of remainingGroups) {
+              if (other === tg) continue;
+              if (unfinishedCellsByGroup.get(other).has(curKey)) {
+                freesOthers++;
+                break;
+              }
+            }
           }
         }
       }
-      if (emptyR === -1) break;
-      const m = misplaced[0];
-      simBoard[m.cur.r][m.cur.c] = null;
-      simBoard[emptyR][emptyC] = m.cur.tile;
-      curPosById.set(m.id, { r: emptyR, c: emptyC, tile: m.cur.tile });
-      actions.push({ type: 'moveBoard', tile: m.cur.tile, fromR: m.cur.r, fromC: m.cur.c, toR: emptyR, toC: emptyC });
+
+      const isPureRack = tg.tiles.every((t) => usedRackIds.has(t.id));
+      // 우선순위:
+      // 1) 방해 타일이 없으면서(blockers === 0) 다른 미완성 세트의 자리를 비워주는(freesOthers > 0) 조합 먼저 완성
+      // 2) 방해 타일이 없는 기존 세트 확장/조합 -> 순수 손패 세트 순
+      // 3) 방해 타일이 적은 세트
+      let priority = blockers * 1000 - freesOthers * 220 + (isPureRack ? 45 : 0) + moveCount * 2;
+      if (priority < bestPriority) {
+        bestPriority = priority;
+        bestIdx = idx;
+      }
+    }
+
+    const tg = remainingGroups.splice(bestIdx, 1)[0];
+    if (isGroupComplete(tg)) continue;
+
+    const tgTileIds = new Set(tg.tiles.map((t) => t.id));
+    const tgCells = new Set();
+    for (let i = 0; i < tg.tiles.length; i++) tgCells.add(`${tg.row},${tg.startCol + i}`);
+    const startActionLen = actions.length;
+
+    // 1. 이 세트 자리에 끼어 있는 다른 세트의 타일(blocker)만 먼저 치움
+    for (let i = 0; i < tg.tiles.length; i++) {
+      const r = tg.row;
+      const c = tg.startCol + i;
+      const occ = simBoard[r][c];
+      if (!occ || tgTileIds.has(occ.id)) continue;
+
+      const occTgt = targetPosById.get(occ.id);
+      if (occTgt && !simBoard[occTgt.r][occTgt.c]) {
+        doMoveBoardTile(occ, occTgt.r, occTgt.c);
+      } else {
+        const park = findCleanParkingCell(r, tgCells);
+        if (park) doMoveBoardTile(occ, park.r, park.c);
+      }
+    }
+
+    // 2. 같은 줄 오른쪽 밀기라면 오른쪽부터, 그 외에는 왼쪽부터 순서대로 타일을 끼워 한 세트 완성
+    let shiftRightCount = 0;
+    let shiftLeftCount = 0;
+    for (let i = 0; i < tg.tiles.length; i++) {
+      const cur = curPosById.get(tg.tiles[i].id);
+      if (cur && cur.r === tg.row) {
+        if (cur.c < tg.startCol + i) shiftRightCount++;
+        else if (cur.c > tg.startCol + i) shiftLeftCount++;
+      }
+    }
+    const order = [];
+    if (shiftRightCount > shiftLeftCount) {
+      for (let i = tg.tiles.length - 1; i >= 0; i--) order.push(i);
+    } else {
+      for (let i = 0; i < tg.tiles.length; i++) order.push(i);
+    }
+
+    for (const i of order) {
+      const t = tg.tiles[i];
+      const destR = tg.row;
+      const destC = tg.startCol + i;
+      const occ = simBoard[destR][destC];
+      if (occ && occ.id === t.id) continue;
+
+      if (occ) {
+        const occTgt = targetPosById.get(occ.id);
+        if (occTgt && !simBoard[occTgt.r][occTgt.c]) {
+          doMoveBoardTile(occ, occTgt.r, occTgt.c);
+        } else {
+          const park = findCleanParkingCell(destR, tgCells);
+          if (park) doMoveBoardTile(occ, park.r, park.c);
+        }
+      }
+
+      if (usedRackIds.has(t.id) && !curPosById.has(t.id)) {
+        doPlaceRackTile(t, destR, destC);
+      } else {
+        doMoveBoardTile(t, destR, destC);
+      }
+    }
+
+    if (actions.length > startActionLen) {
+      actions[actions.length - 1].setCompleted = true;
     }
   }
 
-  rackPlacements.sort((a, b) => (a.r !== b.r ? a.r - b.r : a.c - b.c));
-  for (const p of rackPlacements) {
-    actions.push({ type: 'placeRack', tile: p.tile, toR: p.r, toC: p.c });
+  // 안전망: 혹시 남은 미세 오차가 있으면 최종 정리
+  for (const [id, tgt] of targetPosById.entries()) {
+    const cell = simBoard[tgt.r][tgt.c];
+    if (cell && cell.id === id) continue;
+    if (cell) {
+      const park = findCleanParkingCell(tgt.r, new Set([`${tgt.r},${tgt.c}`]));
+      if (park) doMoveBoardTile(cell, park.r, park.c);
+    }
+    if (usedRackIds.has(id) && !curPosById.has(id)) {
+      doPlaceRackTile(tgt.tile, tgt.r, tgt.c);
+    } else {
+      doMoveBoardTile(tgt.tile, tgt.r, tgt.c);
+    }
   }
 
   return actions;
@@ -3395,14 +3586,17 @@ function buildAnimatedMoveSteps(startBoard, targetBoard, usedRackIds) {
 function animateAIMoveToTarget(room, ai, targetBoard, usedRackIds, onComplete) {
   const actions = buildAnimatedMoveSteps(room.board, targetBoard, usedRackIds);
   const totalSteps = actions.length;
-  const stepDelay = totalSteps <= 4 ? 620 : totalSteps <= 8 ? 500 : 400;
-  const startDelay = 375;
-  const endPause = 1275;
+  const stepDelay = totalSteps <= 4 ? 520 : totalSteps <= 8 ? 420 : totalSteps <= 14 ? 340 : 270;
+  const setPause = totalSteps <= 10 ? 420 : 280;
+  const startDelay = 360;
+  const endPause = 1150;
 
   const highlightedIds = new Set();
   room.aiStepTimeouts = [];
 
+  let elapsed = startDelay;
   actions.forEach((act, idx) => {
+    const scheduledAt = elapsed;
     const tId = setTimeout(() => {
       if (room.phase !== 'playing' || room.players[room.currentPlayerIndex] !== ai) return;
 
@@ -3420,8 +3614,13 @@ function animateAIMoveToTarget(room, ai, targetBoard, usedRackIds, onComplete) {
       highlightedIds.add(act.tile.id);
       room.recentAITileIds = new Set(highlightedIds);
       broadcastRoom(room);
-    }, startDelay + idx * stepDelay);
+    }, scheduledAt);
     room.aiStepTimeouts.push(tId);
+
+    elapsed += stepDelay;
+    if (act.setCompleted && idx < actions.length - 1) {
+      elapsed += setPause;
+    }
   });
 
   const finishId = setTimeout(() => {
@@ -3430,7 +3629,7 @@ function animateAIMoveToTarget(room, ai, targetBoard, usedRackIds, onComplete) {
     room.board = targetBoard;
     ai.rack = ai.rack.map((t) => (t && usedRackIds.has(t.id) ? null : t));
     onComplete();
-  }, startDelay + totalSteps * stepDelay + endPause);
+  }, elapsed + endPause);
   room.aiStepTimeouts.push(finishId);
 }
 
@@ -3489,11 +3688,9 @@ function analyzeOpponentsThreat(room, ai) {
 }
 
 function wouldBoardHelpOpponent(room, ai, nextBoard, curExtractable) {
-  // 1. 바닥 패들만 조합해서 조커를 뺄 수 있는 상태가 새로 생기면 즉시 차단!
   const nextExtractable = countExtractableBoardJokers(nextBoard, 22);
   if (nextExtractable > curExtractable) return true;
 
-  // 2. 내가 조커를 보드에 새로 올렸는데 이미 등록한 상대가 자기 패로 바로 빼갈 수 있으면 차단!
   if (wouldOpponentDirectlyStealNewJoker(room, ai, nextBoard)) return true;
 
   const curGroups = getBoardGroups(room.board);
@@ -3504,14 +3701,12 @@ function wouldBoardHelpOpponent(room, ai, nextBoard, curExtractable) {
     const oppRack = getRackTiles(p);
     if (oppRack.length > 14) continue;
 
-    // 3. 내 패 덕분에 상대가 바로 우승하게 되면 차단!
     const nextExactWin = solveExactWinRecombination(nextGroups, oppRack, true, 14);
     if (nextExactWin) {
       const curExactWin = solveExactWinRecombination(curGroups, oppRack, true, 12);
       if (!curExactWin) return true;
     }
 
-    // 4. 내 패 덕분에 상대가 2장 이상 더 털 수 있게 되면 차단!
     const curFast = solveFastBaseline(curGroups, oppRack, true, { allowJokerDump: true, allowFreeJokerDump: true });
     const nextFast = solveFastBaseline(nextGroups, oppRack, true, { allowJokerDump: true, allowFreeJokerDump: true });
     const curMax = curFast ? curFast.usedCount : 0;
@@ -3588,7 +3783,6 @@ function executeAITurn(room) {
         }
       }
 
-      // 바닥 패 조합으로 조커를 뺄 수 있게 만들거나, 조커를 바로 뺏기는 상황은 마지막 턴/승리 턴 외 절대 금지!
       const unlocksJoker = !chosenMeld.isWin && !threat.isLastTurnOfGame && (
         countExtractableBoardJokers(simBoard, 24) > curExtractable ||
         wouldOpponentDirectlyStealNewJoker(room, ai, simBoard)
@@ -3617,7 +3811,6 @@ function executeAITurn(room) {
   } else {
     const boardGroups = getBoardGroups(room.board);
 
-    // 1. 승리하는 턴(isWin): 전 보드 MRV Exact-Cover 한방 승리 탐색
     let winMove = solveExactWinRecombination(boardGroups, rackTiles, false, 50);
     if (!winMove && hasRackJoker) {
       winMove = solveExactWinRecombination(boardGroups, rackTiles, true, 70);
@@ -3707,7 +3900,6 @@ function executeAITurn(room) {
       }
     }
 
-    // 최종 안전망: 승리 턴/마지막 턴이 아니면 바닥 조합으로 조커를 뺄 수 있는 상태 생성 절대 금지
     if (finalPlay && !finalPlay.isWin && !threat.isLastTurnOfGame) {
       if (
         countExtractableBoardJokers(finalPlay.nextBoard, 24) > curExtractable ||
