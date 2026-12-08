@@ -1234,14 +1234,74 @@
       const res = []; for (let c = cStart; c <= cEnd; c++) res.push({ tile: board[row][c], row, col: c });
       return res;
     }
+
+    // 윗줄 끝 ↔ 아랫줄 시작으로 두 줄에 걸쳐 이어진 세트도 자연스럽게 연결하여 반환
     function getRackRowContiguousItems(rackIdx) {
       if (!state.myRack[rackIdx]) return [];
-      const rowSize = Math.floor(state.myRack.length / 2), rowStart = rackIdx < rowSize ? 0 : rowSize, rowEnd = rowStart + rowSize - 1;
+      const rowSize = Math.floor(state.myRack.length / 2);
+      const isTopRow = rackIdx < rowSize;
+      const rowStart = isTopRow ? 0 : rowSize;
+      const rowEnd = isTopRow ? rowSize - 1 : state.myRack.length - 1;
+
       let cStart = rackIdx; while (cStart > rowStart && state.myRack[cStart - 1]) cStart--;
       let cEnd = rackIdx; while (cEnd < rowEnd && state.myRack[cEnd + 1]) cEnd++;
-      const res = []; for (let i = cStart; i <= cEnd; i++) res.push({ tile: state.myRack[i], idx: i });
-      return res;
+
+      const curBlock = [];
+      for (let i = cStart; i <= cEnd; i++) curBlock.push({ tile: state.myRack[i], idx: i });
+
+      if (isTopRow) {
+        let hasMoreInTop = false;
+        for (let i = cEnd + 1; i < rowSize; i++) {
+          if (state.myRack[i]) { hasMoreInTop = true; break; }
+        }
+        if (!hasMoreInTop) {
+          let r1First = -1;
+          for (let i = rowSize; i < state.myRack.length; i++) {
+            if (state.myRack[i]) { r1First = i; break; }
+          }
+          if (r1First !== -1) {
+            let r1End = r1First;
+            while (r1End + 1 < state.myRack.length && state.myRack[r1End + 1]) r1End++;
+            const nextBlock = [];
+            for (let i = r1First; i <= r1End; i++) nextBlock.push({ tile: state.myRack[i], idx: i });
+
+            const gapCount = (rowSize - 1 - cEnd) + (r1First - rowSize);
+            const curIsValid = validateSet(curBlock.map((x) => x.tile)).valid;
+            const nextIsValid = validateSet(nextBlock.map((x) => x.tile)).valid;
+            if (gapCount <= 2 || !curIsValid || !nextIsValid) {
+              return [...curBlock, ...nextBlock];
+            }
+          }
+        }
+      } else {
+        let hasPrevInBottom = false;
+        for (let i = rowSize; i < cStart; i++) {
+          if (state.myRack[i]) { hasPrevInBottom = true; break; }
+        }
+        if (!hasPrevInBottom) {
+          let r0Last = -1;
+          for (let i = rowSize - 1; i >= 0; i--) {
+            if (state.myRack[i]) { r0Last = i; break; }
+          }
+          if (r0Last !== -1) {
+            let r0Start = r0Last;
+            while (r0Start - 1 >= 0 && state.myRack[r0Start - 1]) r0Start--;
+            const prevBlock = [];
+            for (let i = r0Start; i <= r0Last; i++) prevBlock.push({ tile: state.myRack[i], idx: i });
+
+            const gapCount = (rowSize - 1 - r0Last) + (cStart - rowSize);
+            const prevIsValid = validateSet(prevBlock.map((x) => x.tile)).valid;
+            const curIsValid = validateSet(curBlock.map((x) => x.tile)).valid;
+            if (gapCount <= 2 || !prevIsValid || !curIsValid) {
+              return [...prevBlock, ...curBlock];
+            }
+          }
+        }
+      }
+
+      return curBlock;
     }
+
     function getCompatibleForwardChain(items, startIdx) {
       if (!items || startIdx < 0 || startIdx >= items.length) return [];
       const first = items[startIdx]; if (!first || !first.tile) return [];
@@ -1262,11 +1322,12 @@
       for (let i = startIdx + 1; i < items.length && groupChain.length < 4; i++) {
         const cur = items[i]; if (!cur || !cur.tile) break;
         if (!cur.tile.isJoker && cur.tile.num === first.tile.num && !usedColors.has(cur.tile.color)) { usedColors.add(cur.tile.color); groupChain.push(cur); }
-        else if (cur.tile.isJoker && groupChain.length >= 2) groupChain.push(cur);
+        else if (cur.tile.isJoker && (groupChain.length >= 2 || (i + 1 < items.length && items[i + 1]?.tile && !items[i + 1].tile.isJoker && items[i + 1].tile.num === first.tile.num && !usedColors.has(items[i + 1].tile.color)))) { groupChain.push(cur); }
         else break;
       }
       return groupChain.length > runChain.length ? groupChain : runChain;
     }
+
     function findMadeSetForRackTile(rackIdx) {
       const contig = getRackRowContiguousItems(rackIdx); if (contig.length < 3) return null;
       const anchorPos = contig.findIndex((x) => x.idx === rackIdx); if (anchorPos === -1) return null;
@@ -1380,7 +1441,7 @@
       state.board = nextBoard;
       return true;
     }
-// ==================== BOARD PLACEMENT & HORIZONTAL/VERTICAL AUTO-SHIFT ====================
+     // ==================== BOARD PLACEMENT & HORIZONTAL/VERTICAL AUTO-SHIFT ====================
     function isAreaFreeOn(board, row, col, len, ignoreIds = new Set()) {
       if (row < 0 || row >= GRID_ROWS || col < 0 || col + len > GRID_COLS) return false;
       for (let i = 0; i < len; i++) { const occ = board[row][col + i]; if (occ && !ignoreIds.has(occ.id)) return false; }
