@@ -1380,8 +1380,7 @@
       state.board = nextBoard;
       return true;
     }
-
-    // ==================== BOARD PLACEMENT & HORIZONTAL/VERTICAL AUTO-SHIFT ====================
+// ==================== BOARD PLACEMENT & HORIZONTAL/VERTICAL AUTO-SHIFT ====================
     function isAreaFreeOn(board, row, col, len, ignoreIds = new Set()) {
       if (row < 0 || row >= GRID_ROWS || col < 0 || col + len > GRID_COLS) return false;
       for (let i = 0; i < len; i++) { const occ = board[row][col + i]; if (occ && !ignoreIds.has(occ.id)) return false; }
@@ -1406,6 +1405,15 @@
       const newTiles = [...groupTiles.slice(0, idx), insertedTiles[0], ...groupTiles.slice(idx)];
       const nextCheck = validateSet(newTiles);
       return (nextCheck.valid && nextCheck.type === 'group') ? { newTiles } : null;
+    }
+
+    function isSameNumberGroupTiles(tiles) {
+      if (!tiles || tiles.length < 2 || tiles.length > 4) return false;
+      const nonJokers = tiles.filter((t) => !t.isJoker);
+      if (nonJokers.length === 0) return false;
+      const num = nonJokers[0].num;
+      if (!nonJokers.every((t) => t.num === num)) return false;
+      return new Set(nonJokers.map((t) => t.color)).size === nonJokers.length;
     }
 
     function findNearestEmptySpotOn(board, prefRow, prefCol, len, ignoreIds = new Set(), colMin = 0, colMax = GRID_COLS - 1, rowMin = 0, rowMax = GRID_ROWS - 1) {
@@ -1605,6 +1613,65 @@
         return { touchesNeighbor: true, compatible: canCombineTiles(combined), validMerge: validateSet(combined).valid };
       }
 
+      // 같은 숫자·다른 색깔 그룹(3~4장) 안에서 타일 1장의 위치(순서)를 변경하는 경우 최우선 처리
+      if (len === 1) {
+        const dragTile = draggingTiles[0];
+        let origRow = -1, origCol = -1;
+        for (let r = 0; r < GRID_ROWS && origRow === -1; r++) {
+          for (let c = 0; c < GRID_COLS; c++) {
+            if (state.board[r][c] && state.board[r][c].id === dragTile.id) {
+              origRow = r;
+              origCol = c;
+              break;
+            }
+          }
+        }
+
+        if (origRow !== -1 && Math.abs(fRow - origRow) <= 0.65) {
+          let fullStart = origCol;
+          while (fullStart > 0 && state.board[origRow][fullStart - 1]) fullStart--;
+          let fullEnd = origCol;
+          while (fullEnd < GRID_COLS - 1 && state.board[origRow][fullEnd + 1]) fullEnd++;
+          const fullTiles = [];
+          for (let c = fullStart; c <= fullEnd; c++) fullTiles.push(state.board[origRow][c]);
+
+          if (fullTiles.length >= 3 && fullTiles.length <= 4 && isSameNumberGroupTiles(fullTiles)) {
+            let leftMargin = 0.85;
+            if (fullStart - 2 >= 0 && state.board[origRow][fullStart - 2]) {
+              const leftNeighbor = getBoardContiguousGroup(origRow, fullStart - 2).map((x) => x.tile);
+              if (canCombineTiles([...leftNeighbor, dragTile])) leftMargin = 0.25;
+            }
+            let rightMargin = 0.85;
+            if (fullEnd + 2 < GRID_COLS && state.board[origRow][fullEnd + 2]) {
+              const rightNeighbor = getBoardContiguousGroup(origRow, fullEnd + 2).map((x) => x.tile);
+              if (canCombineTiles([dragTile, ...rightNeighbor])) rightMargin = 0.25;
+            }
+
+            const pointerColFloat = state.viewColStart + (clientX - rect.left) / state.cellW;
+            const relX = pointerColFloat - fullStart;
+            if (relX >= -leftMargin && relX <= fullTiles.length + rightMargin) {
+              const origIdx = origCol - fullStart;
+              const targetIdx = Math.max(0, Math.min(fullTiles.length - 1, Math.floor(relX)));
+              const others = fullTiles.filter((t) => t.id !== dragTile.id);
+              const newTiles = [...others.slice(0, targetIdx), dragTile, ...others.slice(targetIdx)];
+              return {
+                type: 'board-group-reorder',
+                row: origRow,
+                col: fullStart + targetIdx,
+                groupStart: fullStart,
+                groupEnd: fullEnd,
+                origIdx,
+                targetIdx,
+                newTiles,
+                isNoOp: targetIdx === origIdx,
+                isMagnet: true,
+                isValidMerge: true,
+              };
+            }
+          }
+        }
+      }
+
       const hoverRowOffset = clientY - rect.top, hoverRowIdx = Math.floor(hoverRowOffset / state.rowStep);
       const inTileVerticalBand = hoverRowOffset >= 0 && (hoverRowOffset - hoverRowIdx * state.rowStep) <= state.cellH;
       const hoverRow = state.viewRowStart + hoverRowIdx, hoverCol = state.viewColStart + Math.floor((clientX - rect.left) / state.cellW);
@@ -1617,7 +1684,7 @@
           let gStart = hoverCol; while (gStart > 0 && state.board[hoverRow][gStart - 1] && !ignoreIds.has(state.board[hoverRow][gStart - 1].id)) gStart--;
           let gEnd = hoverCol; while (gEnd < GRID_COLS - 1 && state.board[hoverRow][gEnd + 1] && !ignoreIds.has(state.board[hoverRow][gEnd + 1].id)) gEnd++;
           const gTiles = []; for (let c = gStart; c <= gEnd; c++) gTiles.push(state.board[hoverRow][c]);
-          const insertOffset = Math.max(1, Math.min(gTiles.length, Math.round((clientX - rect.left) / state.cellW + state.viewColStart - gStart)));
+          const insertOffset = Math.max(0, Math.min(gTiles.length, Math.round((clientX - rect.left) / state.cellW + state.viewColStart - gStart)));
           const groupInsert = findGroupInsertForGroup(gTiles, draggingTiles, insertOffset);
           if (groupInsert) {
             const plan = planGroupInsertPlacement(hoverRow, gStart, gEnd, groupInsert.newTiles, ignoreIds);
@@ -2085,11 +2152,16 @@
     }
 
     function updateMagnetGhost(st) {
-      if (!interact.isDragging || !st || (st.type !== 'board' && st.type !== 'board-split' && st.type !== 'board-group-insert' && st.type !== 'board-compact' && st.type !== 'board-blocked')) { magnetGhost.style.display = 'none'; return; }
+      if (!interact.isDragging || !st || (st.type !== 'board' && st.type !== 'board-split' && st.type !== 'board-group-insert' && st.type !== 'board-group-reorder' && st.type !== 'board-compact' && st.type !== 'board-blocked')) { magnetGhost.style.display = 'none'; return; }
       const gridRect = boardGrid.getBoundingClientRect(), vpRect = boardViewport.getBoundingClientRect();
       const offsetX = gridRect.left - vpRect.left, offsetY = gridRect.top - vpRect.top;
       magnetGhost.style.display = '';
-      if (st.type === 'board-group-insert') {
+      if (st.type === 'board-group-reorder') {
+        magnetGhost.className = 'magnet-ghost snapped-valid flex items-center justify-center';
+        magnetGhost.style.left = `${offsetX + (st.col - state.viewColStart) * state.cellW + 1}px`; magnetGhost.style.top = `${offsetY + (st.row - state.viewRowStart) * state.rowStep + 1}px`;
+        magnetGhost.style.width = `${state.cellW - 2}px`; magnetGhost.style.height = `${state.cellH - 2}px`;
+        magnetGhost.innerHTML = st.isNoOp ? '' : '<span class="px-1 py-0.5 rounded bg-emerald-950/90 text-emerald-200 text-[9px] font-black shadow whitespace-nowrap">⇄ 순서</span>';
+      } else if (st.type === 'board-group-insert') {
         magnetGhost.className = 'magnet-ghost snapped-valid flex items-center justify-center';
         magnetGhost.style.left = `${offsetX + (st.groupStart - state.viewColStart) * state.cellW + 1}px`; magnetGhost.style.top = `${offsetY + (st.row - state.viewRowStart) * state.rowStep + 1}px`;
         magnetGhost.style.width = `${(st.groupEnd - st.groupStart + 1) * state.cellW - 2}px`; magnetGhost.style.height = `${state.cellH - 2}px`;
@@ -2136,9 +2208,10 @@
     function emitDragPreviewThrottled(st) {
       if (!socket || !isMyTurn()) return;
       const now = performance.now(); if (now - lastPreviewEmitAt < 75) return; lastPreviewEmitAt = now;
-      if (st && (st.type === 'board' || st.type === 'board-split' || st.type === 'board-group-insert' || st.type === 'board-compact')) socket.emit('game:dragPreview', { active: true, row: st.row, col: st.col, tiles: interact.selectedTiles });
+      if (st && (st.type === 'board' || st.type === 'board-split' || st.type === 'board-group-insert' || st.type === 'board-group-reorder' || st.type === 'board-compact')) socket.emit('game:dragPreview', { active: true, row: st.row, col: st.col, tiles: interact.selectedTiles });
       else socket.emit('game:dragPreview', { active: false });
     }
+
     // ==================== STABLE POINTER INTERACTION ====================
     function clearLifted() { if (!lifted.active) return; lifted.active = false; lifted.tiles = []; lifted.originType = null; updateControls(); syncSelectionVisuals(); }
     function releaseActiveCapture() {
@@ -2270,6 +2343,10 @@
       let didMutate = false;
       if (wasDragging) {
         if (snapTarget && snapTarget.type === 'board-blocked') { playErrorBuzz(); showToast('상관없는 패 옆에는 붙일 수 없습니다.', 'error'); syncSelectionVisuals(); }
+        else if (snapTarget && snapTarget.type === 'board-group-reorder') {
+          if (snapTarget.isNoOp) { syncSelectionVisuals(); }
+          else { didMutate = true; applyGroupReorderOnBoard(snapTarget); }
+        }
         else if (snapTarget && snapTarget.type === 'board-group-insert') { didMutate = true; applyGroupInsertOnBoard(selected, snapTarget); }
         else if (snapTarget && snapTarget.type === 'board-split') { didMutate = true; applyAutoSplitOnBoard(selected, snapTarget); }
         else if (snapTarget && snapTarget.type === 'board-compact') { didMutate = true; applyCompactedBoardPlace(selected, snapTarget); }
@@ -2338,6 +2415,32 @@
         if (state.myRack[i] && tileIds.has(state.myRack[i].id)) state.myRack[i] = null;
       }
       if (removedBoardSpots.length === 1) closeGroupGapsOnBoard(removedBoardSpots);
+    }
+
+    function applyGroupReorderOnBoard(target) {
+      const { row, groupStart, newTiles } = target;
+      const beforePos = new Map();
+      for (let i = 0; i < newTiles.length; i++) {
+        const cur = state.board[row][groupStart + i];
+        if (cur) beforePos.set(cur.id, groupStart + i);
+      }
+
+      for (let i = 0; i < newTiles.length; i++) {
+        state.board[row][groupStart + i] = newTiles[i];
+      }
+
+      const animatedIds = new Set();
+      for (let i = 0; i < newTiles.length; i++) {
+        if (beforePos.get(newTiles[i].id) !== groupStart + i) {
+          animatedIds.add(newTiles[i].id);
+        }
+      }
+
+      playClack(true);
+      renderRack();
+      computeBoardDimensions(false);
+      renderBoard(animatedIds);
+      syncBoardMoveToServer();
     }
 
     function applyGroupInsertOnBoard(insertedTiles, target) {
@@ -2563,7 +2666,6 @@
         return 'text-slate-300';
       };
 
-      // 1. 각 세트 점수 및 총합 1~4등 표
       const tableWrap = document.createElement('div');
       tableWrap.className = 'overflow-x-auto rounded-xl border border-blue-400/45 bg-slate-950/60 shadow-inner';
 
@@ -2635,7 +2737,6 @@
       `;
       scoreTable.appendChild(tableWrap);
 
-      // 2. 이번 세트 남은 패 상세 요약
       const detailBox = document.createElement('div');
       detailBox.className = 'rounded-xl bg-blue-950/65 border border-blue-700/50 px-3 py-2 space-y-1 text-[11px]';
       const detailTitle = document.createElement('div');
@@ -2657,7 +2758,6 @@
       });
       scoreTable.appendChild(detailBox);
 
-      // 3. 다음 세트 진행 방식 안내
       if (data.nextOrderPreview) {
         const nextBox = document.createElement('div');
         nextBox.className = 'rounded-xl bg-sky-950/65 border border-sky-400/45 px-3 py-2 text-[11px] font-bold text-sky-100 text-center';
