@@ -139,13 +139,41 @@
     body.layout-compact-portrait #btnEndTurnSymbol { font-size: 19px; margin-top: 0; line-height: 1; }
     body.layout-compact-portrait #btnEndTurnLabel, body.layout-compact-portrait #btnEndTurn .pool-badge-row { font-size: 10px; line-height: 1.05; }
 
-    body.layout-compact-landscape #tableRoot { gap: 3px 5px; padding: 0 5px 4px 5px; }
+    body.layout-compact-landscape {
+      padding-left: env(safe-area-inset-left, 0px);
+      padding-right: env(safe-area-inset-right, 0px);
+    }
+    body.layout-compact-landscape #topUtilityBar {
+      padding: 2px 6px 1px 6px;
+      min-height: 22px;
+    }
+    body.layout-compact-landscape #topLeftHudBadges {
+      flex-wrap: nowrap;
+      overflow: hidden;
+      gap: 4px;
+    }
+    body.layout-compact-landscape #topLeftHudBadges > div {
+      padding: 1px 7px;
+      font-size: 10px;
+      line-height: 1.25;
+      white-space: nowrap;
+    }
+    body.layout-compact-landscape #topUtilityBar button {
+      padding: 2px 7px;
+      font-size: 10px;
+      line-height: 1.2;
+    }
+    body.layout-compact-landscape #tableRoot { gap: 2px 6px; padding: 0 5px 3px 5px; }
     body.layout-compact-landscape #tableRoot.spectator-active { grid-template-columns: auto minmax(0, 1fr); grid-template-areas: "players board" "players rack"; }
-    body.layout-compact-landscape #playersBar { width: 68px; padding: 1px 0; }
-    body.layout-compact-landscape #rightControlsAside { width: 56px; gap: 4px; padding-bottom: 0; }
-    body.layout-compact-landscape #rightControlsAside .rk-sort-btn { padding-top: 5px; padding-bottom: 5px; font-size: 13px; line-height: 1.05; }
-    body.layout-compact-landscape #btnEndTurn { min-height: 56px; padding-top: 4px; padding-bottom: 4px; gap: 1px; border-radius: 16px; }
-    body.layout-compact-landscape #btnEndTurnSymbol { font-size: 22px; margin-top: 0; line-height: 1; }
+    body.layout-compact-landscape #playersBar { width: 74px; padding: 1px 0; justify-content: space-evenly; }
+    body.layout-compact-landscape #woodRack { padding: 3px 6px 4px 6px; }
+    body.layout-compact-landscape .wood-tier { border-bottom-width: 2px; }
+    body.layout-compact-landscape .wood-rack-logo { font-size: 9px; right: 6px; bottom: 1px; }
+    body.layout-compact-landscape #rightControlsAside { width: 62px; gap: 6px; padding-bottom: 1px; }
+    body.layout-compact-landscape #rightControlsAside .rk-pill-capsule { border-radius: 18px; }
+    body.layout-compact-landscape #rightControlsAside .rk-sort-btn { padding-top: 6px; padding-bottom: 6px; font-size: 14px; line-height: 1.05; }
+    body.layout-compact-landscape #btnEndTurn { min-height: 70px; padding-top: 5px; padding-bottom: 5px; gap: 2px; border-radius: 20px; }
+    body.layout-compact-landscape #btnEndTurnSymbol { font-size: 25px; margin-top: 0; line-height: 1; }
     body.layout-compact-landscape #btnEndTurnLabel, body.layout-compact-landscape #btnEndTurn .pool-badge-row { font-size: 10px; line-height: 1.05; }
 
     #boardViewport, #boardGrid, #woodRack { touch-action: none; }
@@ -717,7 +745,7 @@
       myRack: Array(20).fill(null), playedFromRackIds: new Set(), recentAITileIds: new Set(),
       prevRecentAITileIds: new Set(), newlyHighlightedAIIds: new Set(), hasBoardChanged: false, evalState: null, gameOverData: null,
       viewColStart: 0, viewRowStart: 0, viewCols: 22, viewRows: 8, cellW: 48, cellH: 66, rowGap: 16, rowStep: 82,
-      peakViewCols: 0, peakViewRows: 0, lockedMaxCellW: Infinity, lastLayoutAvailW: 0,
+      peakViewCols: 0, peakViewRows: 0, lockedMaxCellW: Infinity, lastLayoutAvailW: 0, lastLayoutAvailH: 0,
     };
 
     const interact = {
@@ -826,9 +854,22 @@
     function updateLayoutMode() {
       const splitOffset = (inGameChatOpen && chatDisplayMode === 'split' && window.innerWidth >= 768) ? 320 : 0;
       const w = Math.max(240, window.innerWidth - splitOffset), h = window.innerHeight;
+      const isLandscape = w > h;
+      const isCoarsePointer = Boolean(window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
+
       let nextMode = 'desktop';
-      if (w < 768 || (w < h && w < 960)) nextMode = 'compact-portrait';
-      else if (h < 540) nextMode = 'compact-landscape';
+      if (isLandscape) {
+        if (h < 560 || (isCoarsePointer && h < 660)) nextMode = 'compact-landscape';
+      } else {
+        if (w < 960) nextMode = 'compact-portrait';
+      }
+
+      if (nextMode !== layoutMode) {
+        state.peakViewCols = 0;
+        state.peakViewRows = 0;
+        state.lockedMaxCellW = Infinity;
+      }
+
       layoutMode = nextMode;
       document.body.classList.toggle('layout-compact-portrait', nextMode === 'compact-portrait');
       document.body.classList.toggle('layout-compact-landscape', nextMode === 'compact-landscape');
@@ -1351,97 +1392,165 @@
       return Math.max(12, Math.min(58, maxCellW, Math.floor(maxCellH / aspect)));
     }
 
-    function tryPackGroupsIntoCols(groups, maxCols) {
-      function packList(list) {
-        let curR = 0, curC = 0;
-        const placed = [];
+    function tryPackGroupsIntoCols(groups, maxCols, preferCentered = false) {
+      function packInOrder(list) {
+        const rows = [];
+        let curRow = [];
+        let curLen = 0;
         for (const g of list) {
           const len = g.tiles.length;
           if (len > maxCols) return null;
-          if (curC > 0 && curC + len > maxCols) { curR++; curC = 0; }
-          if (curR >= GRID_ROWS) return null;
-          placed.push({ row: curR, col: curC, tiles: g.tiles });
-          curC += len + 1;
-          if (curC >= maxCols) { curR++; curC = 0; }
-        }
-        return { usedRows: curC === 0 ? curR : curR + 1, placed };
-      }
-
-      const inOrder = packList(groups);
-      if (inOrder) return inOrder;
-
-      const byLen = [...groups].sort((a, b) => b.tiles.length - a.tiles.length);
-      const rowLens = Array(GRID_ROWS).fill(0);
-      const rowItems = Array.from({ length: GRID_ROWS }, () => []);
-      for (const g of byLen) {
-        const len = g.tiles.length;
-        let put = false;
-        for (let r = 0; r < GRID_ROWS; r++) {
-          const need = rowLens[r] === 0 ? len : len + 1;
-          if (rowLens[r] + need <= maxCols) {
-            const col = rowLens[r] === 0 ? 0 : rowLens[r] + 1;
-            rowItems[r].push({ row: r, col, tiles: g.tiles });
-            rowLens[r] = col + len;
-            put = true;
-            break;
+          const need = curLen === 0 ? len : len + 1;
+          if (curLen + need > maxCols) {
+            rows.push(curRow);
+            curRow = [g];
+            curLen = len;
+            if (rows.length >= GRID_ROWS) return null;
+          } else {
+            curRow.push(g);
+            curLen += need;
           }
         }
-        if (!put) return null;
+        if (curRow.length > 0) rows.push(curRow);
+        return rows.length <= GRID_ROWS ? rows : null;
       }
+
+      function packBestFit(list) {
+        const byLen = [...list].sort((a, b) => b.tiles.length - a.tiles.length);
+        const rowLens = Array(GRID_ROWS).fill(0);
+        const rowLists = Array.from({ length: GRID_ROWS }, () => []);
+        for (const g of byLen) {
+          const len = g.tiles.length;
+          if (len > maxCols) return null;
+          let put = false;
+          for (let r = 0; r < GRID_ROWS; r++) {
+            const need = rowLens[r] === 0 ? len : len + 1;
+            if (rowLens[r] + need <= maxCols) {
+              rowLists[r].push(g);
+              rowLens[r] += need;
+              put = true;
+              break;
+            }
+          }
+          if (!put) return null;
+        }
+        return rowLists.filter((arr) => arr.length > 0);
+      }
+
+      const ordRows = packInOrder(groups);
+      const bfdRows = packBestFit(groups);
+      if (!ordRows && !bfdRows) return null;
+
+      const chosenRows = (ordRows && (!bfdRows || ordRows.length <= bfdRows.length)) ? ordRows : bfdRows;
+
       const placed = [];
-      let usedRows = 0;
-      for (let r = 0; r < GRID_ROWS; r++) {
-        if (rowItems[r].length > 0) { usedRows = r + 1; placed.push(...rowItems[r]); }
+      let minUsedCol = maxCols;
+      let maxUsedCol = -1;
+
+      chosenRows.forEach((rowGroups, rIdx) => {
+        const sumTiles = rowGroups.reduce((acc, g) => acc + g.tiles.length, 0);
+        const gapCount = Math.max(0, rowGroups.length - 1);
+        const gap = (preferCentered && gapCount > 0 && gapCount <= 2 && sumTiles + gapCount * 2 <= maxCols) ? 2 : 1;
+        const rowW = sumTiles + gapCount * gap;
+        let cursor = preferCentered ? Math.floor((maxCols - rowW) / 2) : 0;
+
+        for (const g of rowGroups) {
+          placed.push({ row: rIdx, col: cursor, tiles: g.tiles });
+          if (cursor < minUsedCol) minUsedCol = cursor;
+          if (cursor + g.tiles.length - 1 > maxUsedCol) maxUsedCol = cursor + g.tiles.length - 1;
+          cursor += g.tiles.length + gap;
+        }
+      });
+
+      const actualSpanCols = maxUsedCol >= minUsedCol ? (maxUsedCol - minUsedCol + 1) : maxCols;
+      if (minUsedCol > 0) {
+        for (const p of placed) p.col -= minUsedCol;
       }
-      return { usedRows, placed };
+
+      return { usedRows: chosenRows.length, actualSpanCols, placed };
     }
 
     function optimizeBoardForMobile() {
       if (layoutMode === 'desktop' || interact.active) return false;
       const groups = getBoardGroups(state.board);
       if (groups.length === 0) return false;
+      if (isMyTurn() && groups.some((g) => !g.valid)) return false;
 
+      const isLand = layoutMode === 'compact-landscape';
       const rect = boardViewport.getBoundingClientRect();
-      const availW = Math.max(200, rect.width - 4), availH = Math.max(120, rect.height - 4), gapRatio = 0.16;
+      const availW = Math.max(200, rect.width - 4);
+      const availH = Math.max(110, rect.height - 4);
+      const gapRatio = isLand ? 0.09 : 0.14;
+      const minCols = isLand ? Math.min(GRID_COLS, Math.max(10, Math.floor(availW / 44))) : 8;
+      const minRows = isLand ? (availH < 195 ? 3 : 4) : 4;
 
       let minC = GRID_COLS, maxC = -1, minR = GRID_ROWS, maxR = -1;
+      const occupiedRows = new Set();
       for (const g of groups) {
-        if (g.startCol < minC) minC = g.startCol; if (g.endCol > maxC) maxC = g.endCol;
-        if (g.row < minR) minR = g.row; if (g.row > maxR) maxR = g.row;
+        if (g.startCol < minC) minC = g.startCol;
+        if (g.endCol > maxC) maxC = g.endCol;
+        if (g.row < minR) minR = g.row;
+        if (g.row > maxR) maxR = g.row;
+        occupiedRows.add(g.row);
       }
-      const curSpanCols = maxC - minC + 1, curSpanRows = maxR - minR + 1;
-      const curTileW = calcFitTileWidth(availW, availH, Math.max(curSpanCols, 8), Math.max(curSpanRows, 4), gapRatio);
-      if (curTileW >= 34) return false;
+
+      const curSpanCols = maxC - minC + 1;
+      const curSpanRows = maxR - minR + 1;
+      const curTileW = calcFitTileWidth(availW, availH, Math.max(curSpanCols, minCols), Math.max(curSpanRows, minRows), gapRatio);
 
       const maxGroupLen = Math.max(...groups.map((g) => g.tiles.length));
-      let bestPlan = null, bestTileW = curTileW;
+      let bestPlan = null;
+      let bestTileW = -1;
 
-      for (let targetCols = maxGroupLen; targetCols < curSpanCols; targetCols++) {
-        const packed = tryPackGroupsIntoCols(groups, targetCols);
+      for (let targetCols = maxGroupLen; targetCols <= GRID_COLS; targetCols++) {
+        const packed = tryPackGroupsIntoCols(groups, targetCols, isLand);
         if (!packed) continue;
-        const candTileW = calcFitTileWidth(availW, availH, Math.max(targetCols, 8), Math.max(packed.usedRows, 4), gapRatio);
-        if (candTileW > bestTileW) { bestTileW = candTileW; bestPlan = { targetCols, ...packed }; }
+        const effCols = Math.max(packed.actualSpanCols, minCols);
+        const effRows = Math.max(packed.usedRows, minRows);
+        const candTileW = calcFitTileWidth(availW, availH, effCols, effRows, gapRatio);
+
+        const isBetter =
+          candTileW > bestTileW ||
+          (candTileW === bestTileW && bestPlan && (
+            isLand
+              ? (packed.usedRows < bestPlan.usedRows || (packed.usedRows === bestPlan.usedRows && packed.actualSpanCols < bestPlan.actualSpanCols))
+              : (packed.actualSpanCols < bestPlan.actualSpanCols || (packed.actualSpanCols === bestPlan.actualSpanCols && packed.usedRows < bestPlan.usedRows))
+          ));
+
+        if (isBetter) {
+          bestTileW = candTileW;
+          bestPlan = { targetCols: packed.actualSpanCols, ...packed };
+        }
       }
+
       if (!bestPlan) return false;
 
-      const targetWindowCols = state.peakViewCols > 0 ? Math.max(bestPlan.targetCols, state.peakViewCols) : bestPlan.targetCols;
-      const targetWindowRows = state.peakViewRows > 0 ? Math.max(bestPlan.usedRows, state.peakViewRows) : bestPlan.usedRows;
-      const baseColStart = state.peakViewCols > 0 && state.viewColStart + targetWindowCols <= GRID_COLS
-        ? state.viewColStart
-        : Math.max(0, Math.floor((GRID_COLS - targetWindowCols) / 2));
-      const baseRowStart = state.peakViewRows > 0 && state.viewRowStart + targetWindowRows <= GRID_ROWS
-        ? state.viewRowStart
-        : Math.max(0, Math.floor((GRID_ROWS - targetWindowRows) / 2));
-      const colOffset = Math.max(0, Math.min(GRID_COLS - bestPlan.targetCols, baseColStart + Math.floor((targetWindowCols - bestPlan.targetCols) / 2)));
-      const rowOffset = Math.max(0, Math.min(GRID_ROWS - bestPlan.usedRows, baseRowStart + Math.floor((targetWindowRows - bestPlan.usedRows) / 2)));
+      const meaningfulSizeGain = bestTileW >= curTileW + 2;
+      const collapsesVerticalSprawl = isLand && bestTileW >= curTileW && (
+        (curSpanRows >= 5 && bestPlan.usedRows < curSpanRows) ||
+        (curSpanRows > occupiedRows.size + 1)
+      );
+
+      if (!meaningfulSizeGain && !collapsesVerticalSprawl) return false;
+
+      const colOffset = Math.max(0, Math.floor((GRID_COLS - bestPlan.targetCols) / 2));
+      const rowOffset = Math.max(0, Math.floor((GRID_ROWS - bestPlan.usedRows) / 2));
       const nextBoard = Array.from({ length: GRID_ROWS }, () => Array(GRID_COLS).fill(null));
+
       for (const item of bestPlan.placed) {
-        for (let i = 0; i < item.tiles.length; i++) nextBoard[rowOffset + item.row][colOffset + item.col + i] = item.tiles[i];
+        for (let i = 0; i < item.tiles.length; i++) {
+          nextBoard[rowOffset + item.row][colOffset + item.col + i] = item.tiles[i];
+        }
       }
+
       state.board = nextBoard;
+      state.peakViewCols = 0;
+      state.peakViewRows = 0;
+      state.lockedMaxCellW = Infinity;
       return true;
     }
-     // ==================== BOARD PLACEMENT & HORIZONTAL/VERTICAL AUTO-SHIFT ====================
+
+    // ==================== BOARD PLACEMENT & HORIZONTAL/VERTICAL AUTO-SHIFT ====================
     function isAreaFreeOn(board, row, col, len, ignoreIds = new Set()) {
       if (row < 0 || row >= GRID_ROWS || col < 0 || col + len > GRID_COLS) return false;
       for (let i = 0; i < len; i++) { const occ = board[row][col + i]; if (occ && !ignoreIds.has(occ.id)) return false; }
@@ -1859,15 +1968,22 @@
     function computeBoardDimensions(lockScale = false) {
       const rect = boardViewport.getBoundingClientRect();
       const isCompact = layoutMode !== 'desktop';
+      const isLand = layoutMode === 'compact-landscape';
       const availW = Math.max(200, rect.width - (isCompact ? 4 : 14));
-      const availH = Math.max(120, rect.height - (isCompact ? 4 : 10));
+      const availH = Math.max(110, rect.height - (isCompact ? 4 : 10));
       const aspect = 1.38;
-      const gapRatio = isCompact ? 0.16 : 0.22;
+      const gapRatio = isLand ? 0.09 : isCompact ? 0.14 : 0.22;
 
-      if (state.lastLayoutAvailW && Math.abs(availW - state.lastLayoutAvailW) > 24) {
+      if (
+        (state.lastLayoutAvailW && Math.abs(availW - state.lastLayoutAvailW) > 24) ||
+        (state.lastLayoutAvailH && Math.abs(availH - state.lastLayoutAvailH) > 24)
+      ) {
+        state.peakViewCols = 0;
+        state.peakViewRows = 0;
         state.lockedMaxCellW = Infinity;
       }
       state.lastLayoutAvailW = availW;
+      state.lastLayoutAvailH = availH;
 
       if (!lockScale) {
         let minC = GRID_COLS, maxC = -1, minR = GRID_ROWS, maxR = -1, tileCount = 0;
@@ -1882,12 +1998,14 @@
           }
         }
 
-        const targetTileW = isCompact ? 34 : 48;
+        const targetTileW = isLand ? 38 : isCompact ? 34 : 48;
         const targetTileH = Math.round(targetTileW * aspect);
-        const targetGap = Math.max(6, Math.round(targetTileH * gapRatio));
+        const targetGap = Math.max(isLand ? 3 : 6, Math.round(targetTileH * gapRatio));
 
-        const fitCols = Math.min(GRID_COLS, Math.max(isCompact ? 9 : 14, Math.floor(availW / targetTileW)));
-        const fitRows = Math.min(GRID_ROWS, Math.max(isCompact ? 5 : 6, Math.floor((availH + targetGap) / (targetTileH + targetGap))));
+        const minFitCols = isLand ? 12 : isCompact ? 9 : 14;
+        const minFitRows = isLand ? (availH < 195 ? 3 : 4) : isCompact ? 5 : 6;
+        const fitCols = Math.min(GRID_COLS, Math.max(minFitCols, Math.floor(availW / targetTileW)));
+        const fitRows = Math.min(GRID_ROWS, Math.max(minFitRows, Math.floor((availH + targetGap) / (targetTileH + targetGap))));
         const prevColStart = state.viewColStart;
         const prevRowStart = state.viewRowStart;
 
@@ -1899,10 +2017,12 @@
         } else {
           const rawSpanCols = maxC - minC + 1;
           const rawSpanRows = maxR - minR + 1;
-          const padCol = isCompact ? (rawSpanCols >= fitCols ? 0 : 1) : 2;
-          const padRow = isCompact ? (rawSpanRows >= fitRows ? 0 : 1) : 1;
-          const spanCols = Math.max(fitCols, rawSpanCols + padCol * 2);
-          const spanRows = Math.max(fitRows, rawSpanRows + padRow * 2);
+          const spanCols = isLand
+            ? Math.min(GRID_COLS, Math.max(fitCols, rawSpanCols + (rawSpanCols + 1 <= GRID_COLS ? 1 : 0)))
+            : Math.min(GRID_COLS, Math.max(fitCols, rawSpanCols + (isCompact ? (rawSpanCols >= fitCols ? 0 : 2) : 4)));
+          const spanRows = isLand
+            ? Math.min(GRID_ROWS, Math.max(fitRows, rawSpanRows))
+            : Math.min(GRID_ROWS, Math.max(fitRows, rawSpanRows + (isCompact ? (rawSpanRows >= fitRows ? 0 : 2) : 2)));
 
           state.viewCols = Math.min(GRID_COLS, Math.max(spanCols, state.peakViewCols || 0));
           state.viewRows = Math.min(GRID_ROWS, Math.max(spanRows, state.peakViewRows || 0));
@@ -1938,7 +2058,7 @@
         state.lockedMaxCellW = Math.min(state.lockedMaxCellW, cellW);
       }
       const cellH = Math.max(17, Math.min(maxCellH, Math.round(cellW * aspect)));
-      const rowGap = Math.max(isCompact ? 5 : 10, Math.round(cellH * gapRatio));
+      const rowGap = Math.max(isLand ? 3 : isCompact ? 5 : 10, Math.round(cellH * gapRatio));
 
       state.cellW = cellW; state.cellH = cellH; state.rowGap = rowGap; state.rowStep = cellH + rowGap;
       boardGrid.style.width = `${cellW * state.viewCols}px`;
@@ -2007,7 +2127,12 @@
             </div>
           `;
         } else {
-          const avatarSizeCls = isShortLandscape ? 'w-10 h-10 text-lg' : 'w-14 h-14 lg:w-[68px] lg:h-[68px] text-2xl lg:text-3xl';
+          const isVeryShort = isShortLandscape && window.innerHeight < 340;
+          const avatarSizeCls = isVeryShort
+            ? 'w-8 h-8 text-base'
+            : isShortLandscape
+              ? 'w-10 h-10 text-lg'
+              : 'w-14 h-14 lg:w-[68px] lg:h-[68px] text-2xl lg:text-3xl';
           const timerTextCls = isShortLandscape ? 'text-sm' : 'text-lg lg:text-2xl';
           const badgePadCls = isShortLandscape ? 'px-1.5 py-0 text-[10px]' : 'px-2 py-0.5 text-xs lg:text-sm';
           seat.className = `flex flex-col items-center gap-0.5 transition-transform ${state.isSpectator ? 'cursor-pointer hover:scale-105 active:scale-95' : ''}`;
@@ -2171,11 +2296,11 @@
       } else { ensureMyRackCapacity(); displayRack = state.myRack; }
 
       const rowSize = Math.floor(displayRack.length / 2), wrapRect = rackWrap.getBoundingClientRect();
-      const fallbackReserve = layoutMode === 'compact-portrait' ? (state.isSpectator ? 12 : 66) : layoutMode === 'compact-landscape' ? (state.isSpectator ? 80 : 140) : (state.isSpectator ? 116 : 206);
+      const fallbackReserve = layoutMode === 'compact-portrait' ? (state.isSpectator ? 12 : 66) : layoutMode === 'compact-landscape' ? (state.isSpectator ? 84 : 150) : (state.isSpectator ? 116 : 206);
       const availRackW = wrapRect.width > 80 ? wrapRect.width : Math.max(180, window.innerWidth - fallbackReserve);
       const usableW = Math.max(140, availRackW - (layoutMode === 'desktop' ? 22 : 12) - rowSize * 2);
-      const hRatio = layoutMode === 'compact-portrait' ? 0.068 : layoutMode === 'compact-landscape' ? 0.095 : 0.11;
-      const maxTileH = Math.max(28, Math.min(68, Math.floor(window.innerHeight * hRatio)));
+      const hRatio = layoutMode === 'compact-portrait' ? 0.068 : layoutMode === 'compact-landscape' ? 0.105 : 0.11;
+      const maxTileH = Math.max(28, Math.min(layoutMode === 'compact-landscape' ? 54 : 68, Math.floor(window.innerHeight * hRatio)));
       const tileW = Math.max(16, Math.min(54, Math.floor(usableW / rowSize), Math.floor(maxTileH / 1.38))), tileH = Math.round(tileW * 1.38);
 
       for (let i = 0; i < displayRack.length; i++) {
@@ -2878,7 +3003,7 @@
 
       const prevPhase = state.phase;
       if (payload.phase === 'waiting' || (payload.phase === 'playing' && prevPhase !== 'playing')) {
-        state.peakViewCols = 0; state.peakViewRows = 0; state.lockedMaxCellW = Infinity; state.lastLayoutAvailW = 0;
+        state.peakViewCols = 0; state.peakViewRows = 0; state.lockedMaxCellW = Infinity; state.lastLayoutAvailW = 0; state.lastLayoutAvailH = 0;
       }
 
       state.code = payload.code; state.phase = payload.phase; state.maxPlayers = payload.maxPlayers;
@@ -3092,7 +3217,7 @@
       state.code = null; state.phase = 'lobby'; state.gameMode = 'practice'; state.currentSetNumber = 1; state.rotationInfo = null;
       state.isSpectator = false; state.spectatorViewingIdx = 0; state.spectatorCount = 0; state.spectators = [];
       state.prevRecentAITileIds = new Set(); state.newlyHighlightedAIIds = new Set();
-      state.peakViewCols = 0; state.peakViewRows = 0; state.lockedMaxCellW = Infinity; state.lastLayoutAvailW = 0;
+      state.peakViewCols = 0; state.peakViewRows = 0; state.lockedMaxCellW = Infinity; state.lastLayoutAvailW = 0; state.lastLayoutAvailH = 0;
       showChatLobbyView();
     }
 
