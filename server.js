@@ -13,6 +13,7 @@
  * 7. 상황별 고민 시간(Thinking Delay), 미세 스텝 리듬 변화(Jitter), 40초 타이머 초과 방지 동적 캡핑
  * 8. AI 3대 페르소나(전개형 Tempo / 균형형 Balanced / 한방형 Sniper) + holdTurns 템포 보정 + 중복 쌍 페널티
  * 9. 턴당 CPU 연산 시간 상한선(180ms Budget) 적용으로 서버 이벤트 루프 렉 방지
+ * 10. 가로 화면(랜드스케이프) 균형 비율 보드 배치 최적화
  */
 
 const path = require('path');
@@ -1396,7 +1397,7 @@ function getBoardBoundingBox(board) {
 }
 
 function findEmptySpotOnBoard(board, len, avoidOccupiedSet = null) {
-  const prefRow = Math.floor(GRID_ROWS / 2);
+  const prefRow = Math.floor((GRID_ROWS - 1) / 2);
   const prefCol = Math.floor((GRID_COLS - len) / 2);
   const bbox = getBoardBoundingBox(board);
   let bestSpot = null;
@@ -1411,18 +1412,22 @@ function findEmptySpotOnBoard(board, len, avoidOccupiedSet = null) {
           if (avoidOccupiedSet.has(`${r},${c + i}`)) overlapPenalty += 600;
         }
       }
-      let expansionPenalty = 0;
+      let layoutPenalty = 0;
       if (bbox) {
         const nextMinR = Math.min(bbox.minR, r);
         const nextMaxR = Math.max(bbox.maxR, r);
         const nextMinC = Math.min(bbox.minC, c);
         const nextMaxC = Math.max(bbox.maxC, c + len - 1);
-        const addedRows = (nextMaxR - nextMinR) - (bbox.maxR - bbox.minR);
-        const addedCols = (nextMaxC - nextMinC) - (bbox.maxC - bbox.minC);
-        expansionPenalty = addedRows * 140 + addedCols * 90;
+        const nextW = nextMaxC - nextMinC + 1;
+        const nextH = nextMaxR - nextMinR + 1;
+        const addedRows = nextH - (bbox.maxR - bbox.minR + 1);
+        const addedCols = nextW - (bbox.maxC - bbox.minC + 1);
+        // 가로 화면 비율(약 2.8:1)에 맞춰 불필요한 세로 줄 증가를 억제
+        const landscapeScale = Math.max(nextW / 2.8, nextH);
+        layoutPenalty = landscapeScale * 260 + addedRows * 140 + addedCols * 22;
       }
-      const dist = Math.hypot(c - prefCol, (r - prefRow) * 2.2);
-      const score = overlapPenalty + expansionPenalty + dist;
+      const dist = Math.hypot(c - prefCol, (r - prefRow) * 2.4);
+      const score = overlapPenalty + layoutPenalty + dist;
       if (score < bestScore) {
         bestScore = score;
         bestSpot = { row: r, col: c };
