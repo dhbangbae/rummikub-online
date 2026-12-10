@@ -2443,10 +2443,10 @@
       const fallbackReserve = layoutMode === 'compact-portrait' ? (state.isSpectator ? 12 : 66) : layoutMode === 'compact-landscape' ? (state.isSpectator ? 84 : 150) : (state.isSpectator ? 116 : 206);
       const availRackW = wrapRect.width > 80 ? wrapRect.width : Math.max(180, window.innerWidth - fallbackReserve);
       const usableW = Math.max(140, availRackW - (layoutMode === 'desktop' ? 22 : 12) - rowSize * 2);
-      const hRatio = layoutMode === 'compact-portrait' ? 0.095 : layoutMode === 'compact-landscape' ? 0.16 : 0.135;
-      const maxTileHCap = layoutMode === 'compact-landscape' ? 78 : layoutMode === 'compact-portrait' ? 78 : 86;
-      const maxTileH = Math.max(34, Math.min(maxTileHCap, Math.floor(window.innerHeight * hRatio)));
-      const tileW = Math.max(18, Math.min(64, Math.floor(usableW / rowSize), Math.floor(maxTileH / 1.38))), tileH = Math.round(tileW * 1.38);
+      const hRatio = layoutMode === 'compact-portrait' ? 0.08 : layoutMode === 'compact-landscape' ? 0.13 : 0.12;
+      const maxTileHCap = layoutMode === 'compact-landscape' ? 64 : layoutMode === 'compact-portrait' ? 68 : 74;
+      const maxTileH = Math.max(30, Math.min(maxTileHCap, Math.floor(window.innerHeight * hRatio)));
+      const tileW = Math.max(17, Math.min(56, Math.floor(usableW / rowSize), Math.floor(maxTileH / 1.38))), tileH = Math.round(tileW * 1.38);
 
       for (let i = 0; i < displayRack.length; i++) {
         const slot = document.createElement('div'); slot.className = 'rack-slot shrink-0';
