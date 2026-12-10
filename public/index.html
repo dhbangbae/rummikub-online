@@ -6,7 +6,28 @@
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="theme-color" content="#071b42" />
   <title>루미큐브클럽 온라인 게임</title>
+
+  <script>
+    (function injectFullscreenManifest() {
+      try {
+        const manifest = {
+          name: '루미큐브클럽 온라인 게임',
+          short_name: '루미큐브클럽',
+          display: 'fullscreen',
+          orientation: 'landscape',
+          start_url: window.location.href,
+          background_color: '#071b42',
+          theme_color: '#071b42'
+        };
+        const link = document.createElement('link');
+        link.rel = 'manifest';
+        link.href = 'data:application/manifest+json;charset=utf-8,' + encodeURIComponent(JSON.stringify(manifest));
+        document.head.appendChild(link);
+      } catch (_e) {}
+    })();
+  </script>
 
   <meta property="og:type" content="website" />
   <meta property="og:site_name" content="루미큐브클럽 온라인 게임" />
@@ -21,29 +42,52 @@
   <meta name="twitter:image" content="https://placehold.co/1200x630/103978/fde047.png?text=The+Original+Rummikub%0AONLINE+CLUB" />
 
   <script>
-    (function handleKakaoInAppBrowser() {
+    (function handleInAppAndFullscreenBanner() {
       const ua = navigator.userAgent || '';
-      if (!/KAKAOTALK/i.test(ua)) return;
-      const openExtUrl = 'kakaotalk://web/openExternal?url=' + encodeURIComponent(window.location.href);
-      try {
-        if (!sessionStorage.getItem('rk_kakao_ext_tried')) {
-          sessionStorage.setItem('rk_kakao_ext_tried', '1');
-          window.location.href = openExtUrl;
-        }
-      } catch (_e) {}
+      const isIOS = /iPhone|iPad|iPod/i.test(ua);
+      const isAndroid = /Android/i.test(ua);
+      const isKakao = /KAKAOTALK/i.test(ua);
+      const isStandalone = Boolean(window.navigator.standalone || (window.matchMedia && window.matchMedia('(display-mode: fullscreen)').matches) || (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches));
+
+      if (isKakao) {
+        const openExtUrl = 'kakaotalk://web/openExternal?url=' + encodeURIComponent(window.location.href);
+        try {
+          if (!sessionStorage.getItem('rk_kakao_ext_tried')) {
+            sessionStorage.setItem('rk_kakao_ext_tried', '1');
+            window.location.href = openExtUrl;
+          }
+        } catch (_e) {}
+      }
+
       window.addEventListener('DOMContentLoaded', () => {
         setTimeout(() => {
-          if (document.hidden) return;
+          if (document.hidden || isStandalone) return;
           const banner = document.getElementById('kakaoBrowserBanner');
+          const bannerText = document.getElementById('kakaoBrowserBannerText');
           const btnOpen = document.getElementById('btnOpenExternalBrowser');
           const btnDismiss = document.getElementById('btnDismissKakaoBanner');
           if (!banner) return;
-          banner.classList.remove('hidden'); banner.classList.add('flex');
+
+          const isInAppWebView = isKakao || /NAVER|Line|FBAN|FBAV|Instagram/i.test(ua) || (isIOS && (window.outerHeight - window.innerHeight > 95));
+          if (!isInAppWebView) return;
+
+          if (isIOS && !isKakao) {
+            if (bannerText) {
+              bannerText.innerHTML = '상단 주소창을 없애려면 우측 상단 <b>나침반(🧭)</b>으로 Safari를 열거나 <b>[공유 ⬆️ → 홈 화면에 추가]</b>로 전체화면 실행하세요!';
+            }
+            if (btnOpen) btnOpen.classList.add('hidden');
+          }
+
+          banner.classList.remove('hidden');
+          banner.classList.add('flex');
+
           if (btnOpen) {
             btnOpen.addEventListener('click', () => {
               const curUrl = window.location.href;
-              window.location.href = 'kakaotalk://web/openExternal?url=' + encodeURIComponent(curUrl);
-              if (/Android/i.test(ua)) {
+              if (isKakao) {
+                window.location.href = 'kakaotalk://web/openExternal?url=' + encodeURIComponent(curUrl);
+              }
+              if (isAndroid) {
                 setTimeout(() => {
                   if (!document.hidden) {
                     const noScheme = curUrl.replace(/^https?:\/\//, '');
@@ -265,7 +309,7 @@
 
   <!-- KAKAOTALK IN-APP BROWSER BANNER -->
   <div id="kakaoBrowserBanner" class="hidden fixed top-0 inset-x-0 z-[80] bg-amber-400 text-slate-950 px-3 py-2 shadow-2xl border-b-2 border-amber-200 items-center justify-between gap-2">
-    <div class="text-[11px] sm:text-xs font-extrabold leading-snug min-w-0">카카오톡 브라우저보다 <b>기본 브라우저</b>에서 더 넓고 쾌적하게 플레이할 수 있어요!</div>
+    <div id="kakaoBrowserBannerText" class="text-[11px] sm:text-xs font-extrabold leading-snug min-w-0">카카오톡 브라우저보다 <b>기본 브라우저</b>에서 주소창 없이 전체화면으로 즐길 수 있어요!</div>
     <div class="flex items-center gap-1.5 shrink-0">
       <button id="btnOpenExternalBrowser" type="button" class="px-2.5 py-1.5 rounded-lg bg-slate-950 text-amber-300 text-[11px] font-black shadow active:scale-95">🌐 기본 브라우저로 열기</button>
       <button id="btnDismissKakaoBanner" type="button" class="px-2 py-1.5 rounded-lg bg-amber-500/50 text-slate-950 text-[11px] font-black">✕</button>
@@ -303,6 +347,9 @@
       <button id="btnInGameChat" type="button" class="hidden relative rk-pill-capsule px-2 sm:px-2.5 py-1 rounded-full text-[10px] sm:text-[11px] font-bold text-emerald-200 hover:brightness-110 transition items-center gap-1" title="채팅창 열기/닫기">
         <span>💬</span><span class="hidden sm:inline">채팅</span>
         <span id="inGameChatBadge" class="hidden min-w-[16px] h-4 px-1 rounded-full bg-rose-500 text-white text-[10px] font-black items-center justify-center leading-none">0</span>
+      </button>
+      <button id="btnFullscreen" type="button" class="rk-pill-capsule px-2 sm:px-2.5 py-1 rounded-full text-[10px] sm:text-[11px] font-bold text-sky-200 hover:brightness-110 transition flex items-center gap-1" title="가로모드 전체화면 전환">
+        <span id="fullscreenIcon">⛶</span><span id="fullscreenLabel" class="hidden sm:inline">전체화면</span>
       </button>
       <button id="btnSound" type="button" class="rk-pill-capsule px-2 sm:px-2.5 py-1 rounded-full text-xs font-bold text-blue-100 hover:brightness-110 transition" title="효과음 켜기/끄기">
         <span id="soundIcon">🔊</span>
@@ -836,6 +883,9 @@
     const inGameChatPanel = document.getElementById('inGameChatPanel');
     const inGameChatHeader = document.getElementById('inGameChatHeader');
     const btnToggleChatMode = document.getElementById('btnToggleChatMode');
+    const btnFullscreen = document.getElementById('btnFullscreen');
+    const fullscreenIcon = document.getElementById('fullscreenIcon');
+    const fullscreenLabel = document.getElementById('fullscreenLabel');
     const inGameChatRoomTag = document.getElementById('inGameChatRoomTag');
     const tabRoomChat = document.getElementById('tabRoomChat');
     const tabGlobalChat = document.getElementById('tabGlobalChat');
@@ -849,6 +899,100 @@
     const inGameChatPeekText = document.getElementById('inGameChatPeekText');
 
     if (myPlayerName) inputPlayerName.value = myPlayerName;
+
+    // ==================== FULLSCREEN & LANDSCAPE LOCK ====================
+    let userExitedFullscreen = false;
+
+    function getFullscreenElement() {
+      return document.fullscreenElement || document.webkitFullscreenElement || document.mozFullScreenElement || document.msFullscreenElement || null;
+    }
+
+    function updateFullscreenButtonUI() {
+      const active = Boolean(getFullscreenElement());
+      if (fullscreenIcon) fullscreenIcon.textContent = active ? '🗗' : '⛶';
+      if (fullscreenLabel) fullscreenLabel.textContent = active ? '창모드' : '전체화면';
+    }
+
+    async function lockLandscapeOrientation() {
+      try {
+        if (screen.orientation && typeof screen.orientation.lock === 'function') {
+          await screen.orientation.lock('landscape');
+        }
+      } catch (_e) {}
+    }
+
+    async function enterFullscreenMode(silent = false) {
+      const el = document.documentElement;
+      if (getFullscreenElement()) {
+        await lockLandscapeOrientation();
+        updateFullscreenButtonUI();
+        return true;
+      }
+
+      const reqFn = el.requestFullscreen || el.webkitRequestFullscreen || el.mozRequestFullScreen || el.msRequestFullscreen;
+      if (!reqFn) {
+        if (!silent) {
+          const ua = navigator.userAgent || '';
+          const isIOS = /iPhone|iPad|iPod/i.test(ua);
+          if (isIOS) {
+            showToast('아이폰은 우측 상단 나침반(🧭)으로 Safari 열기 또는 [공유 ⬆️ → 홈 화면에 추가]로 전체화면 실행됩니다!', 'info');
+          } else {
+            showToast('브라우저 메뉴에서 [홈 화면에 추가] 또는 [전체화면]을 선택해 주세요.', 'info');
+          }
+        }
+        return false;
+      }
+
+      try {
+        await reqFn.call(el);
+        userExitedFullscreen = false;
+        await lockLandscapeOrientation();
+        updateFullscreenButtonUI();
+        setTimeout(handleViewportReflow, 80);
+        return true;
+      } catch (_err) {
+        if (!silent) {
+          showToast('화면 터치 후 상단 [⛶ 전체화면] 버튼을 눌러주세요.', 'info');
+        }
+        return false;
+      }
+    }
+
+    async function exitFullscreenMode() {
+      const exitFn = document.exitFullscreen || document.webkitExitFullscreen || document.mozCancelFullScreen || document.msExitFullscreen;
+      if (exitFn && getFullscreenElement()) {
+        try {
+          userExitedFullscreen = true;
+          await exitFn.call(document);
+        } catch (_e) {}
+      }
+      updateFullscreenButtonUI();
+      setTimeout(handleViewportReflow, 80);
+    }
+
+    function toggleFullscreenMode() {
+      if (getFullscreenElement()) exitFullscreenMode();
+      else enterFullscreenMode(false);
+    }
+
+    // 모바일/태블릿 환경에서 첫 터치 시 자동으로 가로 전체화면 진입
+    function setupAutoFullscreenOnGesture() {
+      const isCoarse = Boolean(window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
+      if (!isCoarse) return;
+      const onFirstGesture = () => {
+        window.removeEventListener('pointerdown', onFirstGesture, true);
+        if (!userExitedFullscreen && !getFullscreenElement()) {
+          enterFullscreenMode(true);
+        }
+        try { window.scrollTo(0, 1); } catch (_e) {}
+      };
+      window.addEventListener('pointerdown', onFirstGesture, { capture: true, passive: true });
+    }
+    setupAutoFullscreenOnGesture();
+
+    document.addEventListener('fullscreenchange', () => { updateFullscreenButtonUI(); handleViewportReflow(); });
+    document.addEventListener('webkitfullscreenchange', () => { updateFullscreenButtonUI(); handleViewportReflow(); });
+    if (btnFullscreen) btnFullscreen.addEventListener('click', toggleFullscreenMode);
 
     // ==================== RESPONSIVE LAYOUT & TOAST ====================
     function updateLayoutMode() {
@@ -2299,9 +2443,10 @@
       const fallbackReserve = layoutMode === 'compact-portrait' ? (state.isSpectator ? 12 : 66) : layoutMode === 'compact-landscape' ? (state.isSpectator ? 84 : 150) : (state.isSpectator ? 116 : 206);
       const availRackW = wrapRect.width > 80 ? wrapRect.width : Math.max(180, window.innerWidth - fallbackReserve);
       const usableW = Math.max(140, availRackW - (layoutMode === 'desktop' ? 22 : 12) - rowSize * 2);
-      const hRatio = layoutMode === 'compact-portrait' ? 0.068 : layoutMode === 'compact-landscape' ? 0.105 : 0.11;
-      const maxTileH = Math.max(28, Math.min(layoutMode === 'compact-landscape' ? 54 : 68, Math.floor(window.innerHeight * hRatio)));
-      const tileW = Math.max(16, Math.min(54, Math.floor(usableW / rowSize), Math.floor(maxTileH / 1.38))), tileH = Math.round(tileW * 1.38);
+      const hRatio = layoutMode === 'compact-portrait' ? 0.095 : layoutMode === 'compact-landscape' ? 0.16 : 0.135;
+      const maxTileHCap = layoutMode === 'compact-landscape' ? 78 : layoutMode === 'compact-portrait' ? 78 : 86;
+      const maxTileH = Math.max(34, Math.min(maxTileHCap, Math.floor(window.innerHeight * hRatio)));
+      const tileW = Math.max(18, Math.min(64, Math.floor(usableW / rowSize), Math.floor(maxTileH / 1.38))), tileH = Math.round(tileW * 1.38);
 
       for (let i = 0; i < displayRack.length; i++) {
         const slot = document.createElement('div'); slot.className = 'rack-slot shrink-0';
@@ -3115,6 +3260,7 @@
       const name = (inputPlayerName.value || '').trim().slice(0, 14);
       if (!name) { showNicknameError('닉네임을 입력해 주세요.'); inputPlayerName.focus(); return; }
       ensureAudio(); showNicknameError('');
+      if (!userExitedFullscreen) enterFullscreenMode(true);
       myPlayerName = name; localStorage.setItem(STORAGE_NAME_KEY, name); lobbyMyName.textContent = name; hasEnteredLobby = true;
       if (!socket) { nicknameModal.classList.add('hidden'); chatLobbyModal.classList.remove('hidden'); renderAllLobbyMessages([]); return; }
       socket.emit('lobby:enter', { name, sessionId }, (res) => {
@@ -3202,10 +3348,12 @@
 
     document.getElementById('btnStartRoom').addEventListener('click', () => {
       if (!socket) return; ensureAudio();
+      if (!userExitedFullscreen) enterFullscreenMode(true);
       socket.emit('room:start', { fillWithAI: false, gameMode: state.gameMode }, (res) => { if (res && res.error) showToast(res.error, 'error'); });
     });
     document.getElementById('btnStartWithAI').addEventListener('click', () => {
       if (!socket) return; ensureAudio();
+      if (!userExitedFullscreen) enterFullscreenMode(true);
       socket.emit('room:start', { fillWithAI: true, gameMode: state.gameMode }, (res) => { if (res && res.error) showToast(res.error, 'error'); });
     });
 
@@ -3295,6 +3443,7 @@
 
     function handleViewportReflow() {
       if (interact.active) return;
+      try { window.scrollTo(0, 1); } catch (_e) {}
       updateLayoutMode();
       if (state.phase === 'playing' || state.phase === 'gameover') renderAll();
       else computeBoardDimensions(false);
@@ -3302,7 +3451,7 @@
 
     window.addEventListener('resize', handleViewportReflow);
     window.addEventListener('orientationchange', () => setTimeout(handleViewportReflow, 120));
-    window.onload = () => { updateLayoutMode(); computeBoardDimensions(false); };
+    window.onload = () => { updateFullscreenButtonUI(); updateLayoutMode(); computeBoardDimensions(false); };
   })();
   </script>
 </body>
