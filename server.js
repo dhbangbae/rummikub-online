@@ -14,6 +14,7 @@
  * 8. AI 3대 페르소나(전개형 Tempo / 균형형 Balanced / 한방형 Sniper) + holdTurns 템포 보정 + 중복 쌍 페널티
  * 9. 턴당 CPU 연산 시간 상한선(180ms Budget) 적용으로 서버 이벤트 루프 렉 방지
  * 10. 가로 화면(랜드스케이프) 균형 비율 보드 배치 최적화
+ * 11. 초기 14장 배분 시 동일 색상·동일 숫자 3쌍 이상 재분배(재시작) 요청 기능 (사람 선택 / AI 무조건 재분배)
  */
 
 const path = require('path');
@@ -40,6 +41,8 @@ const COLOR_ORDER = { black: 0, red: 1, blue: 2, orange: 3 };
 const GRID_COLS = 22;
 const GRID_ROWS = 8;
 const TURN_SECONDS = 40;
+const REDEAL_DECISION_SECONDS = 15;
+const MAX_CONSECUTIVE_REDEALS = 15;
 const AI_NAMES = ['Congo', 'Daphne', 'Vera'];
 const AI_PERSONA_BY_NAME = {
   Congo: 'tempo',
@@ -593,6 +596,17 @@ function buildRoomPayloadFor(room, targetSessionId) {
     timeLeft: room.timeLeft,
     finalRoundTurnsLeft: room.finalRoundTurnsLeft,
     finalRoundTriggerName: room.finalRoundTriggerName,
+    redealInfo: room.redealState && room.redealState.active ? {
+      active: true,
+      timeLeft: room.redealState.timeLeft,
+      aiRedealPending: Boolean(room.redealState.aiRedealPending),
+      aiRedealName: room.redealState.aiRedealName || null,
+      canRequest:
+        !room.redealState.aiRedealPending &&
+        room.redealState.eligibleSessionIds.includes(targetSessionId) &&
+        !room.redealState.decidedSessionIds.includes(targetSessionId),
+      myDuplicatePairs: room.redealState.pairsBySessionId?.[targetSessionId] || [],
+    } : null,
     board: room.board,
     myPlayerIndex: meIdx,
     isSpectator,
@@ -662,6 +676,14 @@ function clearRoomTimers(room) {
     clearTimeout(room.aiTimeout);
     room.aiTimeout = null;
   }
+  if (room.redealInterval) {
+    clearInterval(room.redealInterval);
+    room.redealInterval = null;
+  }
+  if (room.redealTimeout) {
+    clearTimeout(room.redealTimeout);
+    room.redealTimeout = null;
+  }
   if (Array.isArray(room.aiStepTimeouts)) {
     room.aiStepTimeouts.forEach((t) => clearTimeout(t));
     room.aiStepTimeouts = [];
@@ -701,6 +723,170 @@ function closeRoomCompletely(room, message = '방 개설자가 방을 종료했�
   rooms.delete(code);
   pushLobbySystemMessage(`⛔ 게임방 [${code}]이 종료되었습니다.`);
   broadcastLobbyUpdate();
+}
+
+// ==================== INITIAL DEAL & 3-DUPLICATE-PAIRS REDEAL ====================
+function getIdenticalDuplicatePairs(tiles) {
+  const counts = new Map();
+  for (const t of tiles) {
+    if (!t || t.isJoker) continue;
+    const key = `${t.color}:${t.num}`;
+    counts.set(key, (counts.get(key) || 0) + 1);
+  }
+  const pairs = [];
+  for (const [key, cnt] of counts.entries()) {
+    if (cnt >= 2) {
+      const [color, numStr] = key.split(':');
+      pairs.push({ color, num: Number(numStr) });
+    }
+  }
+  pairs.sort((a, b) => (COLOR_ORDER[a.color] - COLOR_ORDER[b.color]) || (a.num - b.num));
+  return pairs;
+}
+
+function dealFreshHands(room) {
+  room.pool = createDeck();
+  room.board = createEmptyBoard();
+  room.currentPlayerIndex = 0;
+  room.consecutivePasses = 0;
+  room.finalRoundJustTriggered = false;
+  room.finalRoundTurnsLeft = null;
+  room.finalRoundTriggerName = null;
+  room.finalRoundTriggerSessionId = null;
+  room.recentAITileIds = new Set();
+  room.playedFromRackIds = new Set();
+  room.turnSnapshot = null;
+
+  for (const p of room.players) {
+    p.hasMelded = false;
+    p.holdTurns = 0;
+    p.recentPlayStreak = 0;
+    p.aiStyle = pickAIPersona(p);
+    p.rack = Array(20).fill(null);
+    for (let i = 0; i < 14; i++) {
+      p.rack[i] = room.pool.pop();
+    }
+    sortInitialRack(p);
+  }
+}
+
+function startRedealCountdownTimer(room) {
+  if (room.redealInterval) {
+    clearInterval(room.redealInterval);
+    room.redealInterval = null;
+  }
+  room.redealInterval = setInterval(() => {
+    try {
+      if (room.phase !== 'playing' || !room.redealState || !room.redealState.active) {
+        if (room.redealInterval) {
+          clearInterval(room.redealInterval);
+          room.redealInterval = null;
+        }
+        return;
+      }
+      const rem = Math.max(0, Math.ceil((room.redealState.deadline - Date.now()) / 1000));
+      room.redealState.timeLeft = rem;
+      io.to(room.code).emit('game:redealTimer', { timeLeft: rem });
+      if (rem <= 0) {
+        finishRedealCheckAndStartFirstTurn(room);
+      }
+    } catch (err) {
+      console.error('[RedealTimerError]', err);
+    }
+  }, 500);
+}
+
+function finishRedealCheckAndStartFirstTurn(room, toast = null) {
+  if (!room || room.phase !== 'playing') return;
+  if (room.redealInterval) {
+    clearInterval(room.redealInterval);
+    room.redealInterval = null;
+  }
+  if (room.redealTimeout) {
+    clearTimeout(room.redealTimeout);
+    room.redealTimeout = null;
+  }
+  room.redealState = null;
+  if (toast) io.to(room.code).emit('room:toast', toast);
+  startTurn(room);
+}
+
+function startInitialDealFlow(room, initialToasts = []) {
+  clearRoomTimers(room);
+  room.redealState = null;
+  dealFreshHands(room);
+
+  const canRedealMore = (room.redealCount || 0) < MAX_CONSECUTIVE_REDEALS;
+  const aiEligible = [];
+  const humanEligible = [];
+  const pairsBySessionId = {};
+
+  if (canRedealMore) {
+    for (const p of room.players) {
+      const pairs = getIdenticalDuplicatePairs(getRackTiles(p));
+      if (pairs.length >= 3) {
+        pairsBySessionId[p.sessionId] = pairs;
+        if (p.isAI || p.hasLeft || !p.connected) {
+          aiEligible.push({ player: p, pairs });
+        } else {
+          humanEligible.push({ player: p, pairs });
+        }
+      }
+    }
+  }
+
+  for (const t of initialToasts) {
+    if (t) io.to(room.code).emit('room:toast', t);
+  }
+
+  // 1) AI는 동일 색상·숫자 3쌍 이상을 받으면 무조건 재시작(패 재분배) 요청
+  if (aiEligible.length > 0) {
+    const firstAI = aiEligible[0].player;
+    const pairCount = aiEligible[0].pairs.length;
+    const actorLabel = firstAI.isAI ? firstAI.name : `${firstAI.name}(🤖 AI대리)`;
+    room.redealState = {
+      active: true,
+      aiRedealPending: true,
+      aiRedealName: actorLabel,
+      eligibleSessionIds: [],
+      decidedSessionIds: [],
+      pairsBySessionId: {},
+      timeLeft: 0,
+    };
+    room.timeLeft = TURN_SECONDS;
+    broadcastRoom(room, {
+      msg: `🔄 ${actorLabel}님이 동일 색상·숫자 ${pairCount}쌍을 받아 패 재분배를 요청했습니다! 다시 배분합니다.`,
+      tone: 'info',
+    });
+    room.redealTimeout = setTimeout(() => {
+      room.redealTimeout = null;
+      if (room.phase !== 'playing') return;
+      room.redealCount = (room.redealCount || 0) + 1;
+      startInitialDealFlow(room, []);
+    }, 1500);
+    return;
+  }
+
+  // 2) 사람 플레이어 중 3쌍 이상 보유자가 있으면 첫 턴 시작 전 재분배 여부 선택
+  if (humanEligible.length > 0) {
+    room.redealState = {
+      active: true,
+      aiRedealPending: false,
+      aiRedealName: null,
+      eligibleSessionIds: humanEligible.map((e) => e.player.sessionId),
+      decidedSessionIds: [],
+      pairsBySessionId,
+      timeLeft: REDEAL_DECISION_SECONDS,
+      deadline: Date.now() + REDEAL_DECISION_SECONDS * 1000,
+    };
+    room.timeLeft = TURN_SECONDS;
+    broadcastRoom(room);
+    startRedealCountdownTimer(room);
+    return;
+  }
+
+  // 3) 해당자 없으면 바로 첫 턴 시작
+  startTurn(room);
 }
 
 function startGameInRoom(room, fillWithAI = false, isPlayAgain = false, requestedMode = null) {
@@ -866,48 +1052,29 @@ function startGameInRoom(room, fillWithAI = false, isPlayAgain = false, requeste
   }
 
   room.lastPlayerSessionIds = room.players.map((p) => p.sessionId);
-
   room.phase = 'playing';
-  room.pool = createDeck();
-  room.board = createEmptyBoard();
-  room.currentPlayerIndex = 0;
-  room.consecutivePasses = 0;
-  room.finalRoundJustTriggered = false;
-  room.finalRoundTurnsLeft = null;
-  room.finalRoundTriggerName = null;
-  room.finalRoundTriggerSessionId = null;
-  room.recentAITileIds = new Set();
   room.gameOverData = null;
+  room.redealCount = 0;
 
-  for (const p of room.players) {
-    p.hasMelded = false;
-    p.holdTurns = 0;
-    p.recentPlayStreak = 0;
-    p.aiStyle = pickAIPersona(p);
-    p.rack = Array(20).fill(null);
-    for (let i = 0; i < 14; i++) {
-      p.rack[i] = room.pool.pop();
-    }
-    sortInitialRack(p);
-  }
-
-  startTurn(room);
-
+  const startToasts = [];
   if (promotedNames.length > 0) {
-    io.to(room.code).emit('room:toast', {
+    startToasts.push({
       msg: `👀 관전자 [${promotedNames.join(', ')}]님이 들어온 순서대로 플레이어로 참가했습니다!`,
       tone: 'info',
     });
   }
-  io.to(room.code).emit('room:toast', {
+  startToasts.push({
     msg: startOrderToastMsg,
     tone: 'success',
   });
+
+  startInitialDealFlow(room, startToasts);
   return { ok: true };
 }
 
 function startTurn(room) {
   clearRoomTimers(room);
+  room.redealState = null;
   const player = room.players[room.currentPlayerIndex];
   if (!player) return;
 
@@ -1239,6 +1406,7 @@ function finishGameByScore(room) {
 
 function triggerGameOver(room, winner, subtitle, precomputed = null) {
   clearRoomTimers(room);
+  room.redealState = null;
   room.phase = 'gameover';
   room.finalRoundJustTriggered = false;
   room.finalRoundTurnsLeft = null;
@@ -4746,7 +4914,40 @@ function leaveCurrentRoom(socket) {
       return;
     }
 
-    if (room.phase === 'playing' && room.players[room.currentPlayerIndex]?.sessionId === sid) {
+    if (
+      room.phase === 'playing' &&
+      room.redealState &&
+      room.redealState.active &&
+      !room.redealState.aiRedealPending &&
+      room.redealState.eligibleSessionIds.includes(sid) &&
+      !room.redealState.decidedSessionIds.includes(sid)
+    ) {
+      const pairCount = (room.redealState.pairsBySessionId?.[sid] || []).length;
+      if ((room.redealCount || 0) < MAX_CONSECUTIVE_REDEALS) {
+        room.redealCount = (room.redealCount || 0) + 1;
+        startInitialDealFlow(room, [
+          {
+            msg: `🔄 ${p.name}(🤖 AI대리)님이 동일 색상·숫자 ${pairCount}쌍으로 패 재분배를 요청했습니다! 다시 배분합니다.`,
+            tone: 'info',
+          },
+        ]);
+      } else {
+        room.redealState.decidedSessionIds.push(sid);
+        const allDecided = room.redealState.eligibleSessionIds.every((id) =>
+          room.redealState.decidedSessionIds.includes(id)
+        );
+        if (allDecided) finishRedealCheckAndStartFirstTurn(room);
+        else broadcastRoom(room);
+      }
+      broadcastLobbyUpdate();
+      return;
+    }
+
+    if (
+      room.phase === 'playing' &&
+      !(room.redealState && room.redealState.active) &&
+      room.players[room.currentPlayerIndex]?.sessionId === sid
+    ) {
       if (room.turnSnapshot) {
         room.board = cloneBoard(room.turnSnapshot.board);
         p.rack = cloneRack(room.turnSnapshot.rack);
@@ -4866,6 +5067,10 @@ io.on('connection', (socket) => {
       timerInterval: null,
       aiTimeout: null,
       aiStepTimeouts: [],
+      redealState: null,
+      redealCount: 0,
+      redealInterval: null,
+      redealTimeout: null,
       cleanupTimeout: null,
       messages: [],
       gameOverData: null,
@@ -4909,6 +5114,14 @@ io.on('connection', (socket) => {
         if (Array.isArray(room.lastPlayerSessionIds)) {
           room.lastPlayerSessionIds = room.lastPlayerSessionIds.map((id) => (id === oldSid ? sid : id));
         }
+        if (room.redealState) {
+          room.redealState.eligibleSessionIds = room.redealState.eligibleSessionIds.map((id) => (id === oldSid ? sid : id));
+          room.redealState.decidedSessionIds = room.redealState.decidedSessionIds.map((id) => (id === oldSid ? sid : id));
+          if (room.redealState.pairsBySessionId && Object.prototype.hasOwnProperty.call(room.redealState.pairsBySessionId, oldSid)) {
+            room.redealState.pairsBySessionId[sid] = room.redealState.pairsBySessionId[oldSid];
+            delete room.redealState.pairsBySessionId[oldSid];
+          }
+        }
         if (Array.isArray(room.setScoreHistory)) {
           for (const entry of room.setScoreHistory) {
             if (entry.winnerSessionId === oldSid) entry.winnerSessionId = sid;
@@ -4951,20 +5164,38 @@ io.on('connection', (socket) => {
       socket.join(cleanCode);
 
       if (room.phase === 'playing') {
-        const curr = room.players[room.currentPlayerIndex];
-        const aiStepping = Array.isArray(room.aiStepTimeouts) && room.aiStepTimeouts.length > 0;
-        if (curr && curr.sessionId === sid && !aiStepping) {
-          if (room.aiTimeout) {
-            clearTimeout(room.aiTimeout);
-            room.aiTimeout = null;
+        if (room.redealState && room.redealState.active) {
+          if (room.redealState.aiRedealPending) {
+            if (!room.redealTimeout) {
+              room.redealTimeout = setTimeout(() => {
+                room.redealTimeout = null;
+                if (room.phase !== 'playing') return;
+                room.redealCount = (room.redealCount || 0) + 1;
+                startInitialDealFlow(room, []);
+              }, 1200);
+            }
+          } else if (!room.redealInterval) {
+            const rem = Math.max(0, Math.ceil((room.redealState.deadline - Date.now()) / 1000));
+            room.redealState.timeLeft = rem;
+            if (rem <= 0) finishRedealCheckAndStartFirstTurn(room);
+            else startRedealCountdownTimer(room);
           }
-          if (!room.timerInterval) {
+        } else {
+          const curr = room.players[room.currentPlayerIndex];
+          const aiStepping = Array.isArray(room.aiStepTimeouts) && room.aiStepTimeouts.length > 0;
+          if (curr && curr.sessionId === sid && !aiStepping) {
+            if (room.aiTimeout) {
+              clearTimeout(room.aiTimeout);
+              room.aiTimeout = null;
+            }
+            if (!room.timerInterval) {
+              startTurn(room);
+            } else {
+              io.to(socket.id).emit('game:yourTurn', { timeLeft: room.timeLeft });
+            }
+          } else if (!room.timerInterval && !aiStepping) {
             startTurn(room);
-          } else {
-            io.to(socket.id).emit('game:yourTurn', { timeLeft: room.timeLeft });
           }
-        } else if (!room.timerInterval && !aiStepping) {
-          startTurn(room);
         }
       }
 
@@ -5098,7 +5329,17 @@ io.on('connection', (socket) => {
     }
 
     const aiStepping = Array.isArray(room.aiStepTimeouts) && room.aiStepTimeouts.length > 0;
-    if (room.phase === 'playing' && !room.timerInterval && !aiStepping) {
+    if (room.phase === 'playing' && room.redealState && room.redealState.active) {
+      if (!room.redealState.aiRedealPending) {
+        const rem = Math.max(0, Math.ceil((room.redealState.deadline - Date.now()) / 1000));
+        room.redealState.timeLeft = rem;
+        if (rem <= 0) {
+          finishRedealCheckAndStartFirstTurn(room);
+        } else if (!room.redealInterval) {
+          startRedealCountdownTimer(room);
+        }
+      }
+    } else if (room.phase === 'playing' && !room.timerInterval && !aiStepping) {
       startTurn(room);
     } else if (room.phase === 'playing' && room.turnDeadline) {
       room.timeLeft = Math.max(0, Math.ceil((room.turnDeadline - Date.now()) / 1000));
@@ -5127,6 +5368,7 @@ io.on('connection', (socket) => {
   socket.on('game:syncMove', ({ board, rack }, cb = () => {}) => {
     const room = rooms.get(socket.data.roomCode);
     if (!room || room.phase !== 'playing') return cb({ error: '게임 진행 중이 아닙니다.' });
+    if (room.redealState && room.redealState.active) return cb({ error: '초기 패 재분배 확인 중입니다.' });
 
     const curr = room.players[room.currentPlayerIndex];
     if (!curr || curr.sessionId !== socket.data.sessionId) {
@@ -5149,6 +5391,7 @@ io.on('connection', (socket) => {
   socket.on('game:dragPreview', (payload = {}) => {
     const room = rooms.get(socket.data.roomCode);
     if (!room || room.phase !== 'playing') return;
+    if (room.redealState && room.redealState.active) return;
     const curr = room.players[room.currentPlayerIndex];
     if (!curr || curr.sessionId !== socket.data.sessionId) return;
 
@@ -5207,6 +5450,7 @@ io.on('connection', (socket) => {
   socket.on('game:endTurn', (_payload, cb = () => {}) => {
     const room = rooms.get(socket.data.roomCode);
     if (!room || room.phase !== 'playing') return cb({ error: '게임 진행 중이 아닙니다.' });
+    if (room.redealState && room.redealState.active) return cb({ error: '초기 패 재분배 확인 중입니다.' });
 
     const curr = room.players[room.currentPlayerIndex];
     if (!curr || curr.sessionId !== socket.data.sessionId) {
@@ -5240,6 +5484,51 @@ io.on('connection', (socket) => {
     }
 
     cb({ error: evalRes.reason });
+  });
+
+  socket.on('game:redealDecision', ({ decision } = {}, cb = () => {}) => {
+    const room = rooms.get(socket.data.roomCode);
+    if (!room || room.phase !== 'playing' || !room.redealState || !room.redealState.active) {
+      return cb({ error: '현재 패 재분배 확인 시간이 아닙니다.' });
+    }
+    if (room.redealState.aiRedealPending) {
+      return cb({ error: 'AI 패 재분배가 진행 중입니다.' });
+    }
+
+    const sid = socket.data.sessionId;
+    if (!room.redealState.eligibleSessionIds.includes(sid)) {
+      return cb({ error: '동일 색상·숫자 3쌍 이상을 받은 플레이어만 요청할 수 있습니다.' });
+    }
+    if (room.redealState.decidedSessionIds.includes(sid)) {
+      return cb({ ok: true });
+    }
+
+    const player = room.players.find((p) => p.sessionId === sid);
+    const pairCount = (room.redealState.pairsBySessionId?.[sid] || []).length;
+
+    if (decision === 'redeal') {
+      cb({ ok: true, action: 'redeal' });
+      room.redealCount = (room.redealCount || 0) + 1;
+      startInitialDealFlow(room, [
+        {
+          msg: `🔄 ${player ? player.name : '플레이어'}님이 동일 색상·숫자 ${pairCount}쌍으로 재시작을 요청했습니다! 패를 다시 배분합니다.`,
+          tone: 'info',
+        },
+      ]);
+      return;
+    }
+
+    room.redealState.decidedSessionIds.push(sid);
+    cb({ ok: true, action: 'keep' });
+
+    const allDecided = room.redealState.eligibleSessionIds.every((id) =>
+      room.redealState.decidedSessionIds.includes(id)
+    );
+    if (allDecided) {
+      finishRedealCheckAndStartFirstTurn(room);
+    } else {
+      broadcastRoom(room);
+    }
   });
 
   socket.on('game:playAgain', (_payload, cb = () => {}) => {
@@ -5303,6 +5592,7 @@ io.on('connection', (socket) => {
         }
         if (
           room.phase === 'playing' &&
+          !(room.redealState && room.redealState.active) &&
           room.players[room.currentPlayerIndex]?.sessionId === sid &&
           !room.aiTimeout &&
           (!room.aiStepTimeouts || room.aiStepTimeouts.length === 0)
